@@ -21,7 +21,8 @@ namespace arnoldi_examples {
     Real one = 1;
     tv_sym_row(nx, v, w);
     RO::axpy(nx, -one, v + nx, 1, w, 1);
-    for (int j = 2; j < nx - 1; j++) {
+    // Fortran dsdrv1.f: do 30 j = 2, nx-1  (inclusive) -> blocks 1..nx-2.
+    for (int j = 2; j < nx; j++) {
       int lo = (j - 1) * nx;
       tv_sym_row(nx, v + lo, w + lo);
       RO::axpy(nx, -one, v + lo - nx, 1, w + lo, 1);
@@ -55,7 +56,8 @@ namespace arnoldi_examples {
     Real h2  = one / static_cast<Real>((nx + 1) * (nx + 1));
     tv_cd_row(nx, rho, v, w);
     RO::axpy(nx, -one / h2, v + nx, 1, w, 1);
-    for (int j = 2; j < nx - 1; j++) {
+    // Fortran dndrv1.f: do 30 j = 2, nx-1  (inclusive) -> blocks 1..nx-2.
+    for (int j = 2; j < nx; j++) {
       int lo = (j - 1) * nx;
       tv_cd_row(nx, rho, v + lo, w + lo);
       RO::axpy(nx, -one / h2, v + lo - nx, 1, w + lo, 1);

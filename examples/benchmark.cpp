@@ -15,6 +15,11 @@
 #include "kernels.hpp"
 #include "lapack_extra.hpp"
 
+#ifdef ARNOLDI_USE_CUDA
+#include <arnoldi/cuda.hpp>
+#include <cuda_runtime.h>
+#endif
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -98,9 +103,12 @@ using arnoldi_examples::av_laplacian_1d;
 // C++ solvers (return converged eigenvalues).
 
 static std::vector<Eig> cpp_dsdrv1(int nx) {
-    int n = nx * nx, nev = 4, ncv = std::min(20, n - 1);
+    // ncv=50 (>> 2*nev): the 2D-Laplacian low spectrum is tightly clustered,
+    // so a larger Krylov subspace is required to converge at large nx
+    // (ncv=20 stalls past n~10000 in regular mode-1).
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
     arnoldi::Arnoldi<arnoldi::Kind::Sym, double> s("I", n, "SM", nev, ncv);
-    s.tol(0.0).maxiter(300).mode(1).ishift(1);
+    s.tol(0.0).maxiter(500).mode(1).ishift(1);
     s.solve([&](const double* x, double* y) { av_sym_laplacian_2d(nx, n, x, y); });
     auto r = s.eigenpairs(true, 0.0);
     std::vector<Eig> out;
@@ -110,9 +118,12 @@ static std::vector<Eig> cpp_dsdrv1(int nx) {
 }
 
 static std::vector<Eig> cpp_dndrv1(int nx) {
-    int n = nx * nx, nev = 4, ncv = std::min(20, n - 1);
+    // ncv=50 (>> 2*nev): the 2D-Laplacian low spectrum is tightly clustered,
+    // so a larger Krylov subspace is required to converge at large nx
+    // (ncv=20 stalls past n~10000 in regular mode-1).
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
     arnoldi::Arnoldi<arnoldi::Kind::Nonsym, double> s("I", n, "SM", nev, ncv);
-    s.tol(0.0).maxiter(300).mode(1).ishift(1);
+    s.tol(0.0).maxiter(500).mode(1).ishift(1);
     s.solve([&](const double* x, double* y) { av_conv_diff_2d(nx, n, 0.0, x, y); });
     auto r = s.eigenpairs(true, 0.0, 0.0);
     std::vector<Eig> out;
@@ -170,13 +181,16 @@ static std::vector<Eig> cpp_dndrv2(int n) {
 // Fortran solvers (return converged eigenvalues).
 
 static std::vector<Eig> f90_dsdrv1(int nx) {
-    int n = nx * nx, nev = 4, ncv = std::min(20, n - 1);
+    // ncv=50 (>> 2*nev): the 2D-Laplacian low spectrum is tightly clustered,
+    // so a larger Krylov subspace is required to converge at large nx
+    // (ncv=20 stalls past n~10000 in regular mode-1).
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
     int ldv = n, lworkl = ncv * (ncv + 8);
     double tol = 0.0, sigma = 0.0;
     std::vector<double> v(ldv * ncv), workd(3 * n), workl(lworkl), resid(n), d(ncv * 2);
     std::vector<int> sel(ncv);
     int iparam[11] = {}, ipntr[11] = {};
-    iparam[0] = 1; iparam[2] = 300; iparam[6] = 1;
+    iparam[0] = 1; iparam[2] = 500; iparam[6] = 1;
     int ido = 0, info = 0;
     while (true) {
         dsaupd_(&ido, "I", &n, "SM", &nev, &tol, resid.data(), &ncv,
@@ -197,14 +211,17 @@ static std::vector<Eig> f90_dsdrv1(int nx) {
 }
 
 static std::vector<Eig> f90_dndrv1(int nx) {
-    int n = nx * nx, nev = 4, ncv = std::min(20, n - 1);
+    // ncv=50 (>> 2*nev): the 2D-Laplacian low spectrum is tightly clustered,
+    // so a larger Krylov subspace is required to converge at large nx
+    // (ncv=20 stalls past n~10000 in regular mode-1).
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
     int ldv = n, lworkl = 3 * ncv * ncv + 6 * ncv;
     double tol = 0.0, sigmar = 0.0, sigmai = 0.0;
     std::vector<double> v(ldv * ncv), workd(3 * n), workl(lworkl), resid(n);
     std::vector<double> dr(ncv + 1), di(ncv + 1), workev(3 * ncv);
     std::vector<int> sel(ncv);
     int iparam[11] = {}, ipntr[14] = {};
-    iparam[0] = 1; iparam[2] = 300; iparam[6] = 1;
+    iparam[0] = 1; iparam[2] = 500; iparam[6] = 1;
     int ido = 0, info = 0;
     while (true) {
         dnaupd_(&ido, "I", &n, "SM", &nev, &tol, resid.data(), &ncv,
@@ -305,6 +322,46 @@ static std::vector<Eig> f90_dndrv2(int n) {
     return out;
 }
 
+#ifdef ARNOLDI_USE_CUDA
+__global__ void bench_laplacian_2d(int nx, int n, double inv_h2,
+                                    const double* v, double* w) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n) return;
+    int i = idx % nx;          // column within the grid row
+    int j = idx / nx;          // grid row
+    double s = 4.0 * v[idx];
+    if (i > 0)      s -= v[idx - 1];
+    if (i < nx - 1) s -= v[idx + 1];
+    if (j > 0)      s -= v[idx - nx];
+    if (j < nx - 1) s -= v[idx + nx];
+    w[idx] = inv_h2 * s;
+}
+
+static std::vector<Eig> gpu_dsdrv1(int nx) {
+    // ncv=50 (>> 2*nev): the 2D-Laplacian low spectrum is tightly clustered,
+    // so a larger Krylov subspace is required to converge at large nx
+    // (ncv=20 stalls past n~10000 in regular mode-1).
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
+    double inv_h2 = static_cast<double>(nx + 1) * (nx + 1);  // 1/h2
+    arnoldi::Arnoldi<arnoldi::Kind::Sym, double, arnoldi::SerialComm,
+                     arnoldi::CudaBackend> s("I", n, "SM", nev, ncv);
+    s.tol(0.0).maxiter(500).mode(1).ishift(1);  // matches cpp_dsdrv1
+    cudaStream_t stream = s.backend().stream();
+    const int threads = 256, blocks = (n + threads - 1) / threads;
+    // x, y are device pointers (workspace lives on the GPU). Launch on the
+    // backend's stream so the surrounding cuBLAS calls order correctly.
+    s.solve([&](const double* x, double* y) {
+        bench_laplacian_2d<<<blocks, threads, 0, stream>>>(nx, n, inv_h2, x, y);
+    });
+    cudaStreamSynchronize(stream);
+    auto r = s.eigenpairs(true, 0.0);
+    std::vector<Eig> out;
+    for (int i = 0; i < s.num_converged(); ++i)
+        out.push_back({r.values[i], 0.0});
+    return out;
+}
+#endif  // ARNOLDI_USE_CUDA
+
 struct ProblemResult {
     const char* name;
     int n, nev;
@@ -367,10 +424,18 @@ int main(int argc, char* argv[]) {
     }
 
     struct Size { const char* label; int n; };
-    Size sizes[] = {{"SMALL (n=100)", 100}, {"MEDIUM (n=2500)", 2500}, {"LARGE (n=10000)", 10000}};
+    Size sizes[] = {{"SMALL (n=100)", 100}, {"MEDIUM (n=5000)", 5000}, {"LARGE (n=40000)", 40000}};
 
     std::vector<std::pair<const char*, std::vector<ProblemResult>>> all_tiers;
     bool all_ok = true;
+
+#ifdef ARNOLDI_USE_CUDA
+    int cuda_dev_count = 0;
+    cudaGetDeviceCount(&cuda_dev_count);
+    if (cuda_dev_count == 0)
+        std::printf("[CUDA] backend built but no device available — "
+                    "skipping GPU rows\n");
+#endif
 
     for (auto& sz : sizes) {
         int nx = int(std::sqrt(double(sz.n)));
@@ -406,6 +471,17 @@ int main(int argc, char* argv[]) {
             double err = eig_max_error(ce, fe);
             rows.push_back({"dndrv2", sz.n, 4, ct, ft, err, (int)ce.size(), (int)fe.size()});
         }
+
+#ifdef ARNOLDI_USE_CUDA
+        if (cuda_dev_count > 0) {
+            std::vector<Eig> ge, fe;
+            auto gt = time_fn([&]{ ge = gpu_dsdrv1(nx); }, warmup, reps);
+            auto ft = time_fn([&]{ fe = f90_dsdrv1(nx); }, warmup, reps);
+            double err = eig_max_error(ge, fe);
+            rows.push_back({"dsdrv1-gpu", n2d, 4, gt, ft, err,
+                            (int)ge.size(), (int)fe.size()});
+        }
+#endif
 
         for (auto& r : rows) {
             bool val_ok = r.max_rel_err < 1e-10

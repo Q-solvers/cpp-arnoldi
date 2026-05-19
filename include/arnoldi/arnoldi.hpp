@@ -106,6 +106,7 @@ namespace arnoldi {
       resid_.assign(static_cast<std::size_t>(n_), Scalar{});
       v_.assign(static_cast<std::size_t>(ldv_) * ncv_, Scalar{});
       workd_.assign(static_cast<std::size_t>(3 * n_), Scalar{});
+      workc_.assign(static_cast<std::size_t>(ncv_), Scalar{});
 
       if constexpr (K == Kind::Nonsym) {
         lworkl_ = 3 * ncv_ * ncv_ + 6 * ncv_;
@@ -253,12 +254,14 @@ namespace arnoldi {
       auto bref = backend_.ref();
       if constexpr (K == Kind::Nonsym) {
         arnoldi::detail::naupd<real_type, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_,
-                                                   v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(), workl_.data(),
-                                                   lworkl_, info_, std::forward<Op>(op), std::forward<Bop>(bop), comm_);
+                                                   v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(),
+                                                   workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+                                                   std::forward<Bop>(bop), comm_);
       } else {  // Sym or Herm
         arnoldi::detail::saupd<Scalar, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_,
-                                                v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(), workl_.data(),
-                                                lworkl_, info_, std::forward<Op>(op), std::forward<Bop>(bop), comm_);
+                                                v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(),
+                                                workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+                                                std::forward<Bop>(bop), comm_);
       }
     }
 
@@ -268,13 +271,13 @@ namespace arnoldi {
       if constexpr (K == Kind::Nonsym) {
         arnoldi::detail::naupd<real_type, Backend>(
             bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(), ldv_, iparam_.data(),
-            ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+            ipntr_.data(), workd_.data(), workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
             [](const real_type*, real_type*) {}, comm_);
       } else {
         arnoldi::detail::saupd<Scalar, Backend>(
             bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(), ldv_, iparam_.data(),
-            ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op), [](const Scalar*, Scalar*) {},
-            comm_);
+            ipntr_.data(), workd_.data(), workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+            [](const Scalar*, Scalar*) {}, comm_);
       }
     }
 
@@ -339,6 +342,9 @@ namespace arnoldi {
     typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type resid_;
     typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type v_;
     typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type workd_;
+    // ncv-sized Scalar scratch for the Gram-Schmidt / B-orthogonalization
+    // projection coefficients (length up to kplusp).
+    typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type workc_;
     // The IRA bookkeeping (Hessenberg, Ritz values/bounds, Givens scratch)
     // is small (ncv²-sized) and stays host-resident under every backend.
     std::vector<real_type>   workl_;

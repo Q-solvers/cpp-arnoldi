@@ -21,7 +21,7 @@ namespace arnoldi::detail {
   // naitr — Arnoldi iteration (nonsymmetric).
   template <typename Real, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void naitr(detail::BackendRef<Backend> bref, const char* bmat, int n, int k, int np, int nb, Real* resid, Real& rnorm, Real* v,
-             int ldv, Real* h, int ldh, Real* workd, int& info, OP&& op, BOP&& bop, const Comm& comm) {
+             int ldv, Real* h, int ldh, Real* workd, Real* workc, int& info, OP&& op, BOP&& bop, const Comm& comm) {
     const int ipj = 0, irj = n, ivj = 2 * n;
 
     Real      unfl = detail::Ops<Real>::lamch("safe minimum");
@@ -56,7 +56,7 @@ namespace arnoldi::detail {
 
         int ierr = -1;
         for (int itry = 1; itry <= 3; ++itry) {
-          getv0<Real, Backend>(bref, bmat, itry, false, n, j, v, ldv, resid, rnorm, workd, ierr, op, bop, comm);
+          getv0<Real, Backend>(bref, bmat, itry, false, n, j, v, ldv, resid, rnorm, workd, workc, ierr, op, bop, comm);
           if (ierr >= 0) break;
         }
         if (ierr < 0) {
@@ -148,10 +148,10 @@ namespace arnoldi::detail {
             detail::debug.vout(j, &h[(j - 1) * ldh], "_naitr: j-th column of H");
           }
 
-          detail::Ops<Real, Backend>::gemv(bref, "T", n, j, (Real)1, v, ldv, &workd[ipj], 1, (Real)0, &workd[irj], 1);
-          detail::backend_allreduce(bref, comm, &workd[irj], j);
-          detail::Ops<Real, Backend>::gemv(bref, "N", n, j, (Real)-1, v, ldv, &workd[irj], 1, (Real)1, resid, 1);
-          detail::Ops<Real, Backend>::axpy(bref, j, (Real)1, &workd[irj], 1, &h[(j - 1) * ldh], 1);
+          detail::Ops<Real, Backend>::gemv(bref, "T", n, j, (Real)1, v, ldv, &workd[ipj], 1, (Real)0, workc, 1);
+          detail::backend_allreduce(bref, comm, workc, j);
+          detail::Ops<Real, Backend>::gemv(bref, "N", n, j, (Real)-1, v, ldv, workc, 1, (Real)1, resid, 1);
+          detail::Ops<Real, Backend>::axpy(bref, j, (Real)1, workc, 1, &h[(j - 1) * ldh], 1);
 
           detail::arscnd(t2);
           Real rnorm1;
@@ -424,8 +424,8 @@ namespace arnoldi::detail {
   template <typename Real, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void naup2(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int& nev, int& np, Real tol,
              Real* resid, int mode, int iupd, int ishift, int& mxiter, Real* v, int ldv, Real* h, int ldh, Real* ritzr,
-             Real* ritzi, Real* bounds, Real* q, int ldq, Real* workl, Real* workd, int& info, OP&& op, BOP&& bop,
-             const Comm& comm) {
+             Real* ritzi, Real* bounds, Real* q, int ldq, Real* workl, Real* workd, Real* workc, int& info, OP&& op,
+             BOP&& bop, const Comm& comm) {
     double t0, t1, t2, t3;
     detail::arscnd(t0);
     int  msglvl = detail::debug.aup2;
@@ -450,14 +450,14 @@ namespace arnoldi::detail {
       detail::stats.aup2 = t1 - t0;
     };
 
-    getv0<Real, Backend>(bref, bmat, 1, initv, n, 1, v, ldv, resid, rnorm, workd, info, op, bop, comm);
+    getv0<Real, Backend>(bref, bmat, 1, initv, n, 1, v, ldv, resid, rnorm, workd, workc, info, op, bop, comm);
     if (rnorm == (Real)0) {
       info = -9;
       end_naup2();
       return;
     }
 
-    naitr<Real, Backend>(bref, bmat, n, 0, nev, mode, resid, rnorm, v, ldv, h, ldh, workd, info, op, bop, comm);
+    naitr<Real, Backend>(bref, bmat, n, 0, nev, mode, resid, rnorm, v, ldv, h, ldh, workd, workc, info, op, bop, comm);
     if (info > 0) {
       np     = info;
       mxiter = iter;
@@ -479,7 +479,7 @@ namespace arnoldi::detail {
         detail::debug.ivout(1, &np, "_naup2: Extend the Arnoldi factorization by");
       }
 
-      naitr<Real, Backend>(bref, bmat, n, nev, np, mode, resid, rnorm, v, ldv, h, ldh, workd, info, op, bop, comm);
+      naitr<Real, Backend>(bref, bmat, n, nev, np, mode, resid, rnorm, v, ldv, h, ldh, workd, workc, info, op, bop, comm);
       if (info > 0) {
         np     = info;
         mxiter = iter;
@@ -639,8 +639,8 @@ namespace arnoldi::detail {
   // naupd — nonsymmetric eigensolver entry point (callback version).
   template <typename Real, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void naupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid,
-             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op,
-             BOP&& bop, const Comm& comm) {
+             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl,
+             int& info, OP&& op, BOP&& bop, const Comm& comm) {
     detail::stats.reset();
     double t0, t1;
     detail::arscnd(t0);
@@ -706,7 +706,8 @@ namespace arnoldi::detail {
     ipntr[13]  = iw;
 
     naup2<Real, Backend>(bref, bmat, n, which, nev0, np, tol, resid, mode, iupd, ishift, mxiter, v, ldv, &workl[ih], ldh,
-                         &workl[ritzr], &workl[ritzi], &workl[bounds], &workl[iq], ldq, &workl[iw], workd, info, op, bop, comm);
+                         &workl[ritzr], &workl[ritzi], &workl[bounds], &workl[iq], ldq, &workl[iw], workd, workc,
+                         info, op, bop, comm);
 
     iparam[2]  = mxiter;
     iparam[4]  = np;
@@ -756,19 +757,20 @@ namespace arnoldi::detail {
   // op + bop, no comm (defaults to SerialComm).
   template <typename Real, typename Backend = detail::CpuBackend, typename OP, typename BOP>
   void naupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid,
-             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op,
-             BOP&& bop) {
-    naupd<Real, Backend>(bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workl, lworkl, info,
+             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl,
+             int& info, OP&& op, BOP&& bop) {
+    naupd<Real, Backend>(bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workc, workl, lworkl, info,
                          std::forward<OP>(op), std::forward<BOP>(bop), SerialComm{});
   }
 
   // Standard problem (bmat='I'), no bop, no comm.
   template <typename Real, typename Backend = detail::CpuBackend, typename OP>
   void naupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid,
-             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op) {
+             int ncv, Real* v, int ldv, int* iparam, int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl,
+             int& info, OP&& op) {
     naupd<Real, Backend>(
-        bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workl, lworkl, info, std::forward<OP>(op),
-        [](const Real*, Real*) {}, SerialComm{});
+        bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workc, workl, lworkl, info,
+        std::forward<OP>(op), [](const Real*, Real*) {}, SerialComm{});
   }
 
   // ---------------------------------------------------------------------------
@@ -776,21 +778,23 @@ namespace arnoldi::detail {
   // public callback API (tests, examples).
   template <typename Real, typename OP, typename BOP, typename Comm>
   void naupd(const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid, int ncv, Real* v, int ldv, int* iparam,
-             int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op, BOP&& bop, const Comm& comm) {
+             int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl, int& info, OP&& op, BOP&& bop,
+             const Comm& comm) {
     naupd<Real, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam,
-                                    ipntr, workd, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop), comm);
+                                    ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop),
+                                    comm);
   }
   template <typename Real, typename OP, typename BOP>
   void naupd(const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid, int ncv, Real* v, int ldv, int* iparam,
-             int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op, BOP&& bop) {
+             int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl, int& info, OP&& op, BOP&& bop) {
     naupd<Real, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam,
-                                    ipntr, workd, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop));
+                                    ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop));
   }
   template <typename Real, typename OP>
   void naupd(const char* bmat, int n, const char* which, int nev, Real& tol, Real* resid, int ncv, Real* v, int ldv, int* iparam,
-             int* ipntr, Real* workd, Real* workl, int lworkl, int& info, OP&& op) {
+             int* ipntr, Real* workd, Real* workc, Real* workl, int lworkl, int& info, OP&& op) {
     naupd<Real, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam,
-                                    ipntr, workd, workl, lworkl, info, std::forward<OP>(op));
+                                    ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op));
   }
 
   // neupd — nonsymmetric eigenvector extraction (callback version).

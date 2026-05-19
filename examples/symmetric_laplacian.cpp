@@ -20,6 +20,7 @@ int main() {
     std::vector<double> resid(n, 0.0);
     std::vector<double> v(static_cast<std::size_t>(n) * static_cast<std::size_t>(ncv), 0.0);
     std::vector<double> workd(3 * n, 0.0);
+    std::vector<double> workc(ncv, 0.0);  // projection scratch (length up to ncv)
     std::vector<double> workl(lworkl, 0.0);
     std::vector<double> d(nev, 0.0);
     std::vector<double> z(static_cast<std::size_t>(n) * static_cast<std::size_t>(nev), 0.0);
@@ -36,7 +37,7 @@ int main() {
     auto op = [&](const double* x, double* y) { laplacian_matvec(n, x, y); };
 
     arnoldi::detail::saupd<double>("I", n, "SM", nev, tol, resid.data(), ncv,
-                              v.data(), n, iparam, ipntr, workd.data(),
+                              v.data(), n, iparam, ipntr, workd.data(), workc.data(),
                               workl.data(), lworkl, info, op);
 
     if (info < 0) {

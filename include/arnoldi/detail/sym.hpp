@@ -23,8 +23,8 @@ namespace arnoldi::detail {
   // Vectors (v, resid, workd) are Scalar; tridiagonal h is detail::real_t<Scalar>.
   template <typename Scalar, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void saitr(detail::BackendRef<Backend> bref, const char* bmat, int n, int k, int np, int mode, Scalar* resid,
-             detail::real_t<Scalar>& rnorm, Scalar* v, int ldv, detail::real_t<Scalar>* h, int ldh, Scalar* workd, int& info,
-             OP&& op, BOP&& bop, const Comm& comm) {
+             detail::real_t<Scalar>& rnorm, Scalar* v, int ldv, detail::real_t<Scalar>* h, int ldh, Scalar* workd,
+             Scalar* workc, int& info, OP&& op, BOP&& bop, const Comm& comm) {
     using Real    = detail::real_t<Scalar>;
     const int ipj = 0, irj = n, ivj = 2 * n;
 
@@ -44,6 +44,7 @@ namespace arnoldi::detail {
     std::vector<Scalar> hdiag_stage(static_cast<std::size_t>(k + np));
     std::vector<Scalar> hreorth_stage(static_cast<std::size_t>(k + np) * 2);
     std::vector<int>    hreorth_cnt(static_cast<std::size_t>(k + np), 0);
+
     auto                flush_hdiag = [&](int jlast) {
       detail::Ops<Scalar, Backend>::sync(bref);
       for (int jj = k + 1; jj <= jlast; ++jj) {
@@ -77,7 +78,7 @@ namespace arnoldi::detail {
 
         int ierr = -1;
         for (int itry = 1; itry <= 3; ++itry) {
-          getv0<Scalar, Backend>(bref, bmat, itry, false, n, j, v, ldv, resid, rnorm, workd, ierr, op, bop, comm);
+          getv0<Scalar, Backend>(bref, bmat, itry, false, n, j, v, ldv, resid, rnorm, workd, workc, ierr, op, bop, comm);
           if (ierr >= 0) break;
         }
         if (ierr < 0) {
@@ -139,15 +140,15 @@ namespace arnoldi::detail {
 
       if (mode != 2) {
         detail::Ops<Scalar, Backend>::gemv(bref, detail::Ops<Scalar, Backend>::herm_trans(), n, j, Scalar(1), v, ldv, &workd[ipj],
-                                           1, Scalar(0), &workd[irj], 1);
+                                           1, Scalar(0), workc, 1);
       } else {
         detail::Ops<Scalar, Backend>::gemv(bref, detail::Ops<Scalar, Backend>::herm_trans(), n, j, Scalar(1), v, ldv, &workd[ivj],
-                                           1, Scalar(0), &workd[irj], 1);
+                                           1, Scalar(0), workc, 1);
       }
-      detail::backend_allreduce(bref, comm, &workd[irj], j);
-      detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j, Scalar(-1), v, ldv, &workd[irj], 1, Scalar(1), resid, 1);
+      detail::backend_allreduce(bref, comm, workc, j);
+      detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j, Scalar(-1), v, ldv, workc, 1, Scalar(1), resid, 1);
 
-      detail::Ops<Scalar, Backend>::read_scalar_async(bref, &hdiag_stage[j - 1], &workd[irj + j - 1]);
+      detail::Ops<Scalar, Backend>::read_scalar_async(bref, &hdiag_stage[j - 1], &workc[j - 1]);
       if (j == 1 || rstart)
         h[j - 1] = Real(0);
       else
@@ -184,15 +185,15 @@ namespace arnoldi::detail {
           }
 
           detail::Ops<Scalar, Backend>::gemv(bref, detail::Ops<Scalar, Backend>::herm_trans(), n, j, Scalar(1), v, ldv,
-                                             &workd[ipj], 1, Scalar(0), &workd[irj], 1);
-          detail::backend_allreduce(bref, comm, &workd[irj], j);
-          detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j, Scalar(-1), v, ldv, &workd[irj], 1, Scalar(1), resid, 1);
+                                             &workd[ipj], 1, Scalar(0), workc, 1);
+          detail::backend_allreduce(bref, comm, workc, j);
+          detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j, Scalar(-1), v, ldv, workc, 1, Scalar(1), resid, 1);
 
           if (j == 1 || rstart) h[j - 1] = Real(0);
           {
             int& rc = hreorth_cnt[j - 1];
             detail::Ops<Scalar, Backend>::read_scalar_async(bref, &hreorth_stage[static_cast<std::size_t>(j - 1) * 2 + rc],
-                                                            &workd[irj + j - 1]);
+                                                            &workc[j - 1]);
             ++rc;
           }
 
@@ -420,8 +421,8 @@ namespace arnoldi::detail {
   void saup2(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int& nev, int& np,
              detail::real_t<Scalar> tol, Scalar* resid, int mode, int iupd, int ishift, int& mxiter, Scalar* v, int ldv,
              detail::real_t<Scalar>* h, int ldh, detail::real_t<Scalar>* ritz, detail::real_t<Scalar>* bounds,
-             detail::real_t<Scalar>* q, int ldq, detail::real_t<Scalar>* workl, Scalar* workd, int& info, OP&& op, BOP&& bop,
-             const Comm& comm) {
+             detail::real_t<Scalar>* q, int ldq, detail::real_t<Scalar>* workl, Scalar* workd, Scalar* workc, int& info,
+             OP&& op, BOP&& bop, const Comm& comm) {
     using Real = detail::real_t<Scalar>;
     double t0, t1, t2, t3;
     detail::arscnd(t0);
@@ -447,14 +448,14 @@ namespace arnoldi::detail {
       detail::stats.aup2 = t1 - t0;
     };
 
-    getv0<Scalar, Backend>(bref, bmat, 1, initv, n, 1, v, ldv, resid, rnorm, workd, info, op, bop, comm);
+    getv0<Scalar, Backend>(bref, bmat, 1, initv, n, 1, v, ldv, resid, rnorm, workd, workc, info, op, bop, comm);
     if (rnorm == Real(0)) {
       info = -9;
       end_saup2();
       return;
     }
 
-    saitr<Scalar, Backend>(bref, bmat, n, 0, nev0, mode, resid, rnorm, v, ldv, h, ldh, workd, info, op, bop, comm);
+    saitr<Scalar, Backend>(bref, bmat, n, 0, nev0, mode, resid, rnorm, v, ldv, h, ldh, workd, workc, info, op, bop, comm);
     if (info > 0) {
       np     = info;
       mxiter = iter;
@@ -473,7 +474,7 @@ namespace arnoldi::detail {
         detail::debug.ivout(1, &np, "_saup2: Extend the Lanczos factorization by");
       }
 
-      saitr<Scalar, Backend>(bref, bmat, n, nev, np, mode, resid, rnorm, v, ldv, h, ldh, workd, info, op, bop, comm);
+      saitr<Scalar, Backend>(bref, bmat, n, nev, np, mode, resid, rnorm, v, ldv, h, ldh, workd, workc, info, op, bop, comm);
       if (info > 0) {
         np     = info;
         mxiter = iter;
@@ -632,8 +633,8 @@ namespace arnoldi::detail {
   // workd is Scalar* (3n), workl is detail::real_t<Scalar>* (ncv^2 + 8*ncv).
   template <typename Scalar, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void saupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol,
-             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl,
-             int lworkl, int& info, OP&& op, BOP&& bop, const Comm& comm) {
+             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc,
+             detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op, BOP&& bop, const Comm& comm) {
     using Real = detail::real_t<Scalar>;
     detail::stats.reset();
     double t0, t1;
@@ -698,7 +699,8 @@ namespace arnoldi::detail {
     ipntr[10]  = iw + 1;
 
     saup2<Scalar, Backend>(bref, bmat, n, which, nev0, np, tol, resid, mode, iupd, ishift, mxiter, v, ldv, &workl[ih], ldh,
-                           &workl[ritz], &workl[bounds], &workl[iq], ldq, &workl[iw], workd, info, op, bop, comm);
+                           &workl[ritz], &workl[bounds], &workl[iq], ldq, &workl[iw], workd, workc, info, op, bop,
+                           comm);
 
     iparam[2]  = mxiter;
     iparam[4]  = np;
@@ -733,20 +735,20 @@ namespace arnoldi::detail {
   // op + bop, no comm (defaults to SerialComm).
   template <typename Scalar, typename Backend = detail::CpuBackend, typename OP, typename BOP>
   void saupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol,
-             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl,
-             int lworkl, int& info, OP&& op, BOP&& bop) {
-    saupd<Scalar, Backend>(bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workl, lworkl, info,
+             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc,
+             detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op, BOP&& bop) {
+    saupd<Scalar, Backend>(bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workc, workl, lworkl, info,
                            std::forward<OP>(op), std::forward<BOP>(bop), SerialComm{});
   }
 
   // Standard problem (bmat='I'), no bop, no comm.
   template <typename Scalar, typename Backend = detail::CpuBackend, typename OP>
   void saupd(detail::BackendRef<Backend> bref, const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol,
-             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl,
-             int lworkl, int& info, OP&& op) {
+             Scalar* resid, int ncv, Scalar* v, int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc,
+             detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op) {
     saupd<Scalar, Backend>(
-        bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workl, lworkl, info, std::forward<OP>(op),
-        [](const Scalar*, Scalar*) {}, SerialComm{});
+        bref, bmat, n, which, nev, tol, resid, ncv, v, ldv, iparam, ipntr, workd, workc, workl, lworkl, info,
+        std::forward<OP>(op), [](const Scalar*, Scalar*) {}, SerialComm{});
   }
 
   // ---------------------------------------------------------------------------
@@ -754,24 +756,26 @@ namespace arnoldi::detail {
   // public callback API (tests, examples).
   template <typename Scalar, typename OP, typename BOP, typename Comm>
   void saupd(const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol, Scalar* resid, int ncv, Scalar* v,
-             int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op,
-             BOP&& bop, const Comm& comm) {
+             int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc, detail::real_t<Scalar>* workl, int lworkl,
+             int& info, OP&& op, BOP&& bop, const Comm& comm) {
     saupd<Scalar, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv,
-                                      iparam, ipntr, workd, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop),
-                                      comm);
+                                      iparam, ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op),
+                                      std::forward<BOP>(bop), comm);
   }
   template <typename Scalar, typename OP, typename BOP>
   void saupd(const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol, Scalar* resid, int ncv, Scalar* v,
-             int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op,
-             BOP&& bop) {
+             int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc, detail::real_t<Scalar>* workl, int lworkl,
+             int& info, OP&& op, BOP&& bop) {
     saupd<Scalar, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv,
-                                      iparam, ipntr, workd, workl, lworkl, info, std::forward<OP>(op), std::forward<BOP>(bop));
+                                      iparam, ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op),
+                                      std::forward<BOP>(bop));
   }
   template <typename Scalar, typename OP>
   void saupd(const char* bmat, int n, const char* which, int nev, detail::real_t<Scalar>& tol, Scalar* resid, int ncv, Scalar* v,
-             int ldv, int* iparam, int* ipntr, Scalar* workd, detail::real_t<Scalar>* workl, int lworkl, int& info, OP&& op) {
+             int ldv, int* iparam, int* ipntr, Scalar* workd, Scalar* workc, detail::real_t<Scalar>* workl, int lworkl,
+             int& info, OP&& op) {
     saupd<Scalar, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, n, which, nev, tol, resid, ncv, v, ldv,
-                                      iparam, ipntr, workd, workl, lworkl, info, std::forward<OP>(op));
+                                      iparam, ipntr, workd, workc, workl, lworkl, info, std::forward<OP>(op));
   }
 
   // seupd — symmetric/Hermitian eigenvector extraction (callback).

@@ -12,7 +12,8 @@ namespace arnoldi::detail {
   // invoked directly instead of returning ido.
   template <typename Scalar, typename Backend = detail::CpuBackend, typename OP, typename BOP, typename Comm>
   void getv0(detail::BackendRef<Backend> bref, const char* bmat, int itry, bool initv, int n, int j, Scalar* v, int ldv,
-             Scalar* resid, detail::real_t<Scalar>& rnorm, Scalar* workd, int& ierr, OP&& op, BOP&& bop, const Comm& comm) {
+             Scalar* resid, detail::real_t<Scalar>& rnorm, Scalar* workd, Scalar* workc, int& ierr, OP&& op, BOP&& bop,
+             const Comm& comm) {
     using Real          = detail::real_t<Scalar>;
     static int iseed[4] = {1, 3, 5, 7};
     int        msglvl   = detail::debug.getv0;
@@ -50,9 +51,9 @@ namespace arnoldi::detail {
     if (j != 1) {
       for (int iter = 0;; ++iter) {
         detail::Ops<Scalar, Backend>::gemv(bref, detail::Ops<Scalar, Backend>::herm_trans(), n, j - 1, Scalar(1), v, ldv, workd, 1,
-                                           Scalar(0), &workd[n], 1);
-        detail::backend_allreduce(bref, comm, &workd[n], j - 1);
-        detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j - 1, Scalar(-1), v, ldv, &workd[n], 1, Scalar(1), resid, 1);
+                                           Scalar(0), workc, 1);
+        detail::backend_allreduce(bref, comm, workc, j - 1);
+        detail::Ops<Scalar, Backend>::gemv(bref, "N", n, j - 1, Scalar(-1), v, ldv, workc, 1, Scalar(1), resid, 1);
 
         detail::arscnd(t2);
         rnorm = detail::bnorm<Scalar, Backend>(bref, *bmat, n, resid, workd, &workd[n], bop, comm);
@@ -85,12 +86,12 @@ namespace arnoldi::detail {
   }
 
   // getv0 without explicit BackendRef — defaults to CpuBackend, for the
-  // historical public callback API (tests, examples).
+  // public callback API (tests, examples).
   template <typename Scalar, typename OP, typename BOP, typename Comm>
   void getv0(const char* bmat, int itry, bool initv, int n, int j, Scalar* v, int ldv, Scalar* resid,
-             detail::real_t<Scalar>& rnorm, Scalar* workd, int& ierr, OP&& op, BOP&& bop, const Comm& comm) {
+             detail::real_t<Scalar>& rnorm, Scalar* workd, Scalar* workc, int& ierr, OP&& op, BOP&& bop, const Comm& comm) {
     getv0<Scalar, detail::CpuBackend>(detail::BackendRef<detail::CpuBackend>{}, bmat, itry, initv, n, j, v, ldv, resid, rnorm,
-                                      workd, ierr, std::forward<OP>(op), std::forward<BOP>(bop), comm);
+                                      workd, workc, ierr, std::forward<OP>(op), std::forward<BOP>(bop), comm);
   }
 
 }  // namespace arnoldi::detail

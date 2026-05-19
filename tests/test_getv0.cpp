@@ -25,13 +25,13 @@ static void bop_diag(const double* x, double* y) {
 
 static bool test_basic() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), v(n);
+    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
 
     arnoldi::detail::getv0<double>("I", 1, false, n, 1,
-        v.data(), n, resid.data(), rnorm, workd.data(), ierr,
+        v.data(), n, resid.data(), rnorm, workd.data(), workc.data(), ierr,
         op_identity, [](const double*, double*){}, comm);
 
     assert(ierr == 0);
@@ -43,14 +43,14 @@ static bool test_basic() {
 // itry > 1 with bmat='G' takes the else-if branch in getv0.
 static bool test_generalized_retry() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), v(n);
+    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
 
     for (int i = 0; i < n; ++i) resid[i] = 1.0;
     arnoldi::detail::getv0<double>("G", 2, true, n, 1,
-        v.data(), n, resid.data(), rnorm, workd.data(), ierr,
+        v.data(), n, resid.data(), rnorm, workd.data(), workc.data(), ierr,
         op_identity, bop_diag, comm);
 
     assert(ierr == 0);
@@ -64,7 +64,7 @@ static bool test_orthogonalization() {
     const int n = 8;
     const int j = 2;
     std::vector<double> v(n * j, 0.0);
-    std::vector<double> resid(n), workd(2 * n);
+    std::vector<double> resid(n), workd(2 * n), workc(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -73,7 +73,7 @@ static bool test_orthogonalization() {
     for (int i = 0; i < n; ++i) resid[i] = 1.0;
 
     arnoldi::detail::getv0<double>("I", 1, true, n, j,
-        v.data(), n, resid.data(), rnorm, workd.data(), ierr,
+        v.data(), n, resid.data(), rnorm, workd.data(), workc.data(), ierr,
         op_identity, [](const double*, double*){}, comm);
 
     assert(ierr == 0);
@@ -90,7 +90,7 @@ static bool test_orthogonalization_generalized() {
     const int n = 8;
     const int j = 2;
     std::vector<double> v(n * j, 0.0);
-    std::vector<double> resid(n), workd(2 * n);
+    std::vector<double> resid(n), workd(2 * n), workc(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -99,7 +99,7 @@ static bool test_orthogonalization_generalized() {
     for (int i = 0; i < n; ++i) resid[i] = 1.0;
 
     arnoldi::detail::getv0<double>("G", 1, true, n, j,
-        v.data(), n, resid.data(), rnorm, workd.data(), ierr,
+        v.data(), n, resid.data(), rnorm, workd.data(), workc.data(), ierr,
         op_identity, bop_diag, comm);
 
     assert(ierr == 0);
@@ -111,7 +111,7 @@ static bool test_orthogonalization_generalized() {
 // msglvl > 3 triggers both the rnorm and full-vector debug prints.
 static bool test_debug_output() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), v(n);
+    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -120,7 +120,7 @@ static bool test_debug_output() {
     arnoldi::detail::debug.getv0 = 4;
 
     arnoldi::detail::getv0<double>("I", 1, false, n, 1,
-        v.data(), n, resid.data(), rnorm, workd.data(), ierr,
+        v.data(), n, resid.data(), rnorm, workd.data(), workc.data(), ierr,
         op_identity, [](const double*, double*){}, comm);
 
     arnoldi::detail::debug.getv0 = saved;

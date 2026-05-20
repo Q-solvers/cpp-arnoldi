@@ -42,8 +42,8 @@ namespace arnoldi::detail {
     if (itry == 1) {
       detail::stats.nopx++;
       detail::arscnd(t2);
-      detail::Ops<Scalar, Backend>::copy(bref, n, resid, 1, workd, 1);
-      op(workd, &workd[n]);
+      detail::Ops<Scalar, Backend>::copy(bref, n, resid, 1, &workd[2 * n], 1);
+      op(&workd[2 * n], &workd[n]);
       if (*bmat == 'G') {
         detail::arscnd(t3);
         detail::stats.mvopx += (t3 - t2);

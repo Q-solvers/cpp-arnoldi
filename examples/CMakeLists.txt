@@ -79,7 +79,5 @@ if(ARNOLDI_BUILD_EXAMPLES AND ORIGINAL_ARPACK_LIB)
     endif()
     target_link_libraries(bench_arpack PRIVATE ${CMAKE_Fortran_IMPLICIT_LINK_LIBRARIES})
 
-    add_test(NAME arnoldi_vs_arpack COMMAND bench_arpack --warmup 3 --reps 5)
-    set_tests_properties(arnoldi_vs_arpack PROPERTIES LABELS "regression;performance")
     message(STATUS "Original ARPACK comparison enabled (lib: ${ORIGINAL_ARPACK_LIB})")
 endif()

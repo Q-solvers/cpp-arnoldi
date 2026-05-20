@@ -25,7 +25,7 @@ static void bop_diag(const double* x, double* y) {
 
 static bool test_basic() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
+    std::vector<double> resid(n), workd(3 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -43,7 +43,7 @@ static bool test_basic() {
 // itry > 1 with bmat='G' takes the else-if branch in getv0.
 static bool test_generalized_retry() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
+    std::vector<double> resid(n), workd(3 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -64,7 +64,7 @@ static bool test_orthogonalization() {
     const int n = 8;
     const int j = 2;
     std::vector<double> v(n * j, 0.0);
-    std::vector<double> resid(n), workd(2 * n), workc(n);
+    std::vector<double> resid(n), workd(3 * n), workc(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -90,7 +90,7 @@ static bool test_orthogonalization_generalized() {
     const int n = 8;
     const int j = 2;
     std::vector<double> v(n * j, 0.0);
-    std::vector<double> resid(n), workd(2 * n), workc(n);
+    std::vector<double> resid(n), workd(3 * n), workc(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;
@@ -111,7 +111,7 @@ static bool test_orthogonalization_generalized() {
 // msglvl > 3 triggers both the rnorm and full-vector debug prints.
 static bool test_debug_output() {
     const int n = 8;
-    std::vector<double> resid(n), workd(2 * n), workc(n), v(n);
+    std::vector<double> resid(n), workd(3 * n), workc(n), v(n);
     double rnorm = 0;
     int ierr = 0;
     arnoldi::SerialComm comm;

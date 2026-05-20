@@ -14,10 +14,23 @@ namespace arnoldi::detail {
   void getv0(detail::BackendRef<Backend> bref, const char* bmat, int itry, bool initv, int n, int j, Scalar* v, int ldv,
              Scalar* resid, detail::real_t<Scalar>& rnorm, Scalar* workd, Scalar* workc, int& ierr, OP&& op, BOP&& bop,
              const Comm& comm) {
-    using Real          = detail::real_t<Scalar>;
-    static int iseed[4] = {1, 3, 5, 7};
-    int        msglvl   = detail::debug.getv0;
-    double     t0, t1, t2, t3;
+    using Real        = detail::real_t<Scalar>;
+    // Rank-perturbed iseed (initialised once per process). PARPACK's
+    // pdlarnv mixes the rank into the seed so each rank draws an
+    // independent stream; without that the random starting vector would be
+    // tiled across ranks whenever the local dimension matches, which
+    // collapses the global Krylov subspace if the tiled pattern happens to
+    // be an eigenvector of H (-> info=-9999 from saupd).
+    static thread_local int iseed[4]    = {-1, -1, -1, -1};
+    if (iseed[0] < 0) {
+      int r    = comm.rank();
+      iseed[0] = (1 + 17 * r) & 0xFFF;
+      iseed[1] = (3 + 23 * r) & 0xFFF;
+      iseed[2] = (5 + 31 * r) & 0xFFF;
+      iseed[3] = ((7 + 2 * r) & 0xFFF) | 1;  // last entry must be odd
+    }
+    int    msglvl = detail::debug.getv0;
+    double t0, t1, t2, t3;
 
     detail::arscnd(t0);
     ierr = 0;

@@ -30,7 +30,7 @@ struct SaupdHarness {
     int lworkl;
     double tol = 0.0;
     int info = 0;
-    std::vector<double> resid, v, workd, workl;
+    std::vector<double> resid, v, workd, workc, workl;
     std::array<int, 11> iparam{};
     std::array<int, 14> ipntr{};
     arnoldi::SerialComm comm;
@@ -40,6 +40,7 @@ struct SaupdHarness {
         resid.assign(n, 0.0);
         v.assign(n * ncv, 0.0);
         workd.assign(3 * n, 0.0);
+        workc.assign(ncv, 0.0);
         workl.assign(lworkl, 0.0);
         iparam[0] = 1;     // ishift
         iparam[2] = 100;   // mxiter
@@ -50,7 +51,7 @@ struct SaupdHarness {
         info = 0;
         arnoldi::detail::saupd<double>(
             "I", n, "LM", nev, tol, resid.data(), ncv, v.data(), n,
-            iparam.data(), ipntr.data(), workd.data(), workl.data(), lworkl, info,
+            iparam.data(), ipntr.data(), workd.data(), workc.data(), workl.data(), lworkl, info,
             [](const double*, double*) {}, [](const double*, double*) {}, comm);
         return info;
     }
@@ -61,7 +62,7 @@ struct NaupdHarness {
     int lworkl;
     double tol = 0.0;
     int info = 0;
-    std::vector<double> resid, v, workd, workl;
+    std::vector<double> resid, v, workd, workc, workl;
     std::array<int, 11> iparam{};
     std::array<int, 14> ipntr{};
     arnoldi::SerialComm comm;
@@ -71,6 +72,7 @@ struct NaupdHarness {
         resid.assign(n, 0.0);
         v.assign(n * ncv, 0.0);
         workd.assign(3 * n, 0.0);
+        workc.assign(ncv, 0.0);
         workl.assign(lworkl, 0.0);
         iparam[0] = 1;
         iparam[2] = 100;
@@ -81,7 +83,7 @@ struct NaupdHarness {
         info = 0;
         arnoldi::detail::naupd<double>(
             "I", n, "LM", nev, tol, resid.data(), ncv, v.data(), n,
-            iparam.data(), ipntr.data(), workd.data(), workl.data(), lworkl, info,
+            iparam.data(), ipntr.data(), workd.data(), workc.data(), workl.data(), lworkl, info,
             [](const double*, double*) {}, [](const double*, double*) {}, comm);
         return info;
     }
@@ -109,7 +111,7 @@ TEST_CASE("test_saupd_errors", "[lowlevel]") {
         SaupdHarness h; arnoldi::SerialComm c;
         arnoldi::detail::saupd<double>(
             "I", h.n, "ZZ", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("saupd which invalid -> -5", h.info == -5, h.info, -5);
     }
@@ -117,7 +119,7 @@ TEST_CASE("test_saupd_errors", "[lowlevel]") {
         SaupdHarness h; arnoldi::SerialComm c;
         arnoldi::detail::saupd<double>(
             "X", h.n, "LM", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("saupd bmat invalid -> -6", h.info == -6, h.info, -6);
     }
@@ -135,7 +137,7 @@ TEST_CASE("test_saupd_errors", "[lowlevel]") {
         h.iparam[6] = 1;
         arnoldi::detail::saupd<double>(
             "G", h.n, "LM", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("saupd mode=1 + bmat=G -> -11", h.info == -11, h.info, -11);
     }
@@ -167,7 +169,7 @@ TEST_CASE("test_naupd_errors", "[lowlevel]") {
         NaupdHarness h; arnoldi::SerialComm c;
         arnoldi::detail::naupd<double>(
             "I", h.n, "ZZ", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("naupd which invalid -> -5", h.info == -5, h.info, -5);
     }
@@ -175,7 +177,7 @@ TEST_CASE("test_naupd_errors", "[lowlevel]") {
         NaupdHarness h; arnoldi::SerialComm c;
         arnoldi::detail::naupd<double>(
             "X", h.n, "LM", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("naupd bmat invalid -> -6", h.info == -6, h.info, -6);
     }
@@ -192,7 +194,7 @@ TEST_CASE("test_naupd_errors", "[lowlevel]") {
         h.iparam[6] = 1;
         arnoldi::detail::naupd<double>(
             "G", h.n, "LM", h.nev, h.tol, h.resid.data(), h.ncv, h.v.data(), h.n,
-            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workl.data(), h.lworkl, h.info,
+            h.iparam.data(), h.ipntr.data(), h.workd.data(), h.workc.data(), h.workl.data(), h.lworkl, h.info,
             [](const double*, double*) {}, [](const double*, double*) {}, c);
         check("naupd mode=1 + bmat=G -> -11", h.info == -11, h.info, -11);
     }
@@ -391,7 +393,7 @@ TEST_CASE("test_seupd_aliased_z_v", "[lowlevel]") {
     int   lworkl = ncv * (ncv + 8);
     double tol   = 0.0;
     int   info   = 0;
-    std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workl(lworkl, 0.0);
+    std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workc(ncv, 0.0), workl(lworkl, 0.0);
     std::array<int, 11> iparam{};
     std::array<int, 14> ipntr{};
     iparam[0] = 1; iparam[2] = 200; iparam[6] = 1;
@@ -405,7 +407,7 @@ TEST_CASE("test_seupd_aliased_z_v", "[lowlevel]") {
     auto bop = [](const double*, double*) {};
 
     arnoldi::detail::saupd<double>("I", n, "LM", nev, tol, resid.data(), ncv, v.data(), n,
-                                   iparam.data(), ipntr.data(), workd.data(), workl.data(),
+                                   iparam.data(), ipntr.data(), workd.data(), workc.data(), workl.data(),
                                    lworkl, info, op, bop, comm);
     check("aliased seupd: saupd ok", info >= 0, info, 0);
     if (info < 0) return;
@@ -431,14 +433,14 @@ TEST_CASE("test_no_bop_overloads", "[lowlevel]") {
         int   lworkl = ncv * (ncv + 8);
         double tol   = 0.0;
         int   info   = 0;
-        std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workl(lworkl, 0.0);
+        std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workc(ncv, 0.0), workl(lworkl, 0.0);
         std::array<int, 11> iparam{};
         std::array<int, 14> ipntr{};
         iparam[0] = 1; iparam[2] = 200; iparam[6] = 1;
 
         arnoldi::detail::saupd<double>(
             "I", n, "LM", nev, tol, resid.data(), ncv, v.data(), n,
-            iparam.data(), ipntr.data(), workd.data(), workl.data(), lworkl, info,
+            iparam.data(), ipntr.data(), workd.data(), workc.data(), workl.data(), lworkl, info,
             [n](const double* x, double* y) {
                 y[0] = 2.0 * x[0] - x[1];
                 for (int i = 1; i < n - 1; ++i) y[i] = -x[i - 1] + 2.0 * x[i] - x[i + 1];
@@ -451,14 +453,14 @@ TEST_CASE("test_no_bop_overloads", "[lowlevel]") {
         int   lworkl = 3 * ncv * ncv + 6 * ncv;
         double tol   = 0.0;
         int   info   = 0;
-        std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workl(lworkl, 0.0);
+        std::vector<double> resid(n, 0.0), v(n * ncv, 0.0), workd(3 * n, 0.0), workc(ncv, 0.0), workl(lworkl, 0.0);
         std::array<int, 11> iparam{};
         std::array<int, 14> ipntr{};
         iparam[0] = 1; iparam[2] = 200; iparam[6] = 1;
 
         arnoldi::detail::naupd<double>(
             "I", n, "LM", nev, tol, resid.data(), ncv, v.data(), n,
-            iparam.data(), ipntr.data(), workd.data(), workl.data(), lworkl, info,
+            iparam.data(), ipntr.data(), workd.data(), workc.data(), workl.data(), lworkl, info,
             [n](const double* x, double* y) {
                 y[0] = 2.0 * x[0] - x[1];
                 for (int i = 1; i < n - 1; ++i) y[i] = -x[i - 1] + 2.0 * x[i] - x[i + 1];

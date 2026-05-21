@@ -267,3 +267,77 @@ TEST_CASE("test_accessors", "[solver]") {
     check("accessors: iparam() != nullptr", s.iparam() != nullptr);
     check("accessors: ipntr() != nullptr", s.ipntr() != nullptr);
 }
+
+// Rank-r operators force the Krylov sequence to saturate at step r+1,
+// driving rnorm to zero mid-factorization. That triggers the
+// restart-at-step branch in saitr / naitr (the rnorm<=0 path that calls
+// getv0 to find a new starting vector orthogonal to the existing
+// factorization). The iterative-refinement rescue and the h[j-1] < 0
+// sign-fixup are also exercised because the rebuilt vectors land in the
+// null space of the operator.
+TEST_CASE("test_sym_low_rank_restart", "[solver][branch]") {
+    const int n = 32, nev = 2, ncv = 12;
+    arnoldi::Arnoldi<arnoldi::Kind::Sym, double> s("I", n, "LA", nev, ncv);
+    s.tol(1e-10).maxiter(500);
+    s.solve([n](const double* x, double* y) {
+        for (int i = 0; i < n; ++i) y[i] = 0.0;
+        y[0] = 5.0 * x[0];
+        y[1] = 4.0 * x[1];
+        y[2] = 3.0 * x[2];
+    });
+
+    check("sym low-rank: converged", s.converged());
+    check("sym low-rank: nconv >= nev", s.num_converged() >= nev);
+
+    auto r = s.eigenpairs(false);
+    std::sort(r.values.begin(), r.values.end(), std::greater<double>());
+    check("sym low-rank: largest is 5.0", std::abs(r.values[0] - 5.0) < 1e-8);
+    check("sym low-rank: second is 4.0", std::abs(r.values[1] - 4.0) < 1e-8);
+}
+
+TEST_CASE("test_nonsym_low_rank_restart", "[solver][branch]") {
+    const int n = 32, nev = 2, ncv = 12;
+    arnoldi::Arnoldi<arnoldi::Kind::Nonsym, double> s("I", n, "LM", nev, ncv);
+    s.tol(1e-10).maxiter(500);
+    s.solve([n](const double* x, double* y) {
+        for (int i = 0; i < n; ++i) y[i] = 0.0;
+        // Upper-triangular 3x3 block: eigenvalues 5, 4, 3 (all real).
+        y[0] = 5.0 * x[0] + 1.0 * x[1] + 0.5 * x[2];
+        y[1] = 4.0 * x[1] + 1.0 * x[2];
+        y[2] = 3.0 * x[2];
+    });
+
+    check("nonsym low-rank: converged", s.converged());
+    check("nonsym low-rank: nconv >= nev", s.num_converged() >= nev);
+
+    auto r = s.eigenpairs(false);
+    double max_mag = 0;
+    for (size_t i = 0; i < r.values_re.size(); ++i) {
+        double mag = std::sqrt(r.values_re[i] * r.values_re[i] +
+                               r.values_im[i] * r.values_im[i]);
+        max_mag = std::max(max_mag, mag);
+    }
+    check("nonsym low-rank: largest |lambda| ~ 5", std::abs(max_mag - 5.0) < 1e-6);
+}
+
+TEST_CASE("test_herm_low_rank_restart", "[solver][branch]") {
+    using cplx = std::complex<double>;
+    const int n = 32, nev = 2, ncv = 12;
+    arnoldi::Arnoldi<arnoldi::Kind::Herm, cplx> s("I", n, "LM", nev, ncv);
+    s.tol(1e-10).maxiter(500);
+    s.solve([n](const cplx* x, cplx* y) {
+        for (int i = 0; i < n; ++i) y[i] = cplx(0.0, 0.0);
+        // Hermitian 3x3 block: real diagonal + conjugate off-diagonals.
+        const cplx off(0.5, 0.25);
+        y[0] = 5.0 * x[0] + off * x[1];
+        y[1] = std::conj(off) * x[0] + 4.0 * x[1] + off * x[2];
+        y[2] = std::conj(off) * x[1] + 3.0 * x[2];
+    });
+
+    check("herm low-rank: converged", s.converged());
+    auto r = s.eigenpairs(false);
+    double max_eig = 0;
+    for (size_t i = 0; i < r.values.size(); ++i)
+        max_eig = std::max(max_eig, r.values[i]);
+    check("herm low-rank: largest eig ~ 5 + |off|^2 contribution", max_eig > 4.9);
+}

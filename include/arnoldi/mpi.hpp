@@ -52,6 +52,12 @@ namespace arnoldi {
     void allreduce_sum(std::complex<double>* data, int count) const {
       MPI_Allreduce(MPI_IN_PLACE, data, count, MPI_CXX_DOUBLE_COMPLEX, MPI_SUM, mpi_comm);
     }
+
+    int rank() const {
+      int r = 0;
+      MPI_Comm_rank(mpi_comm, &r);
+      return r;
+    }
   };
 
 }  // namespace arnoldi

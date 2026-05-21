@@ -14,10 +14,17 @@ namespace arnoldi::detail {
   void getv0(detail::BackendRef<Backend> bref, const char* bmat, int itry, bool initv, int n, int j, Scalar* v, int ldv,
              Scalar* resid, detail::real_t<Scalar>& rnorm, Scalar* workd, Scalar* workc, int& ierr, OP&& op, BOP&& bop,
              const Comm& comm) {
-    using Real          = detail::real_t<Scalar>;
-    static int iseed[4] = {1, 3, 5, 7};
-    int        msglvl   = detail::debug.getv0;
-    double     t0, t1, t2, t3;
+    using Real        = detail::real_t<Scalar>;
+    static int iseed[4]    = {-1, -1, -1, -1};
+    if (iseed[0] < 0) {
+      int r    = comm.rank();
+      iseed[0] = (1 + 17 * r) & 0xFFF;
+      iseed[1] = (3 + 23 * r) & 0xFFF;
+      iseed[2] = (5 + 31 * r) & 0xFFF;
+      iseed[3] = ((7 + 2 * r) & 0xFFF) | 1;  // last entry must be odd
+    }
+    int    msglvl = detail::debug.getv0;
+    double t0, t1, t2, t3;
 
     detail::arscnd(t0);
     ierr = 0;
@@ -29,8 +36,8 @@ namespace arnoldi::detail {
     if (itry == 1) {
       detail::stats.nopx++;
       detail::arscnd(t2);
-      detail::Ops<Scalar, Backend>::copy(bref, n, resid, 1, workd, 1);
-      op(workd, &workd[n]);
+      detail::Ops<Scalar, Backend>::copy(bref, n, resid, 1, &workd[2 * n], 1);
+      op(&workd[2 * n], &workd[n]);
       if (*bmat == 'G') {
         detail::arscnd(t3);
         detail::stats.mvopx += (t3 - t2);

@@ -15,13 +15,7 @@ namespace arnoldi::detail {
              Scalar* resid, detail::real_t<Scalar>& rnorm, Scalar* workd, Scalar* workc, int& ierr, OP&& op, BOP&& bop,
              const Comm& comm) {
     using Real        = detail::real_t<Scalar>;
-    // Rank-perturbed iseed (initialised once per process). PARPACK's
-    // pdlarnv mixes the rank into the seed so each rank draws an
-    // independent stream; without that the random starting vector would be
-    // tiled across ranks whenever the local dimension matches, which
-    // collapses the global Krylov subspace if the tiled pattern happens to
-    // be an eigenvector of H (-> info=-9999 from saupd).
-    static thread_local int iseed[4]    = {-1, -1, -1, -1};
+    static int iseed[4]    = {-1, -1, -1, -1};
     if (iseed[0] < 0) {
       int r    = comm.rank();
       iseed[0] = (1 + 17 * r) & 0xFFF;

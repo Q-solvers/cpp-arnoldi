@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <arnoldi/detail/ops.hpp>
 #include <cmath>
+#include <complex>
 #include <cstring>
 
 namespace arnoldi::detail {
@@ -41,6 +42,39 @@ namespace arnoldi::detail {
     else if (std::strcmp(which, "SI") == 0)
       shell_sort(
           n, [&](int a, int b) { return std::abs(ximag[a]) < std::abs(ximag[b]); }, swp);
+  }
+
+  // csortc — complex-array counterpart of sortc (port of ARPACK zsortc).
+  // Sorts the complex array x in place by the `which` criterion and applies
+  // the same permutation to y. Unlike the real sortc (which stores the
+  // spectrum as separate re/im arrays), the complex Arnoldi keeps a single
+  // complex Ritz array. Note: LI/SI sort by the RAW imaginary part (as
+  // zsortc does), not by its magnitude.
+  template <typename Scalar>
+  void csortc(const char* which, bool apply, int n, Scalar* x, Scalar* y) {
+    auto swp = [&](int a, int b) {
+      std::swap(x[a], x[b]);
+      if (apply) std::swap(y[a], y[b]);
+    };
+
+    if (std::strcmp(which, "LM") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::abs(x[a]) > std::abs(x[b]); }, swp);
+    else if (std::strcmp(which, "SM") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::abs(x[a]) < std::abs(x[b]); }, swp);
+    else if (std::strcmp(which, "LR") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::real(x[a]) > std::real(x[b]); }, swp);
+    else if (std::strcmp(which, "SR") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::real(x[a]) < std::real(x[b]); }, swp);
+    else if (std::strcmp(which, "LI") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::imag(x[a]) > std::imag(x[b]); }, swp);
+    else if (std::strcmp(which, "SI") == 0)
+      shell_sort(
+          n, [&](int a, int b) { return std::imag(x[a]) < std::imag(x[b]); }, swp);
   }
 
   template <typename Real>

@@ -110,6 +110,91 @@ TEST_CASE("test_nonsym_double", "[solver]") {
     check("Nonsym<double>: LM eigenvalues have large magnitude", min_mag > 100.0);
 }
 
+TEST_CASE("test_complex_nonsym_double", "[solver]") {
+    using cplx = std::complex<double>;
+    const int n = 40, nev = 4, ncv = 14;
+
+    // Upper-bidiagonal: non-normal, non-Hermitian, eigenvalues = diagonal.
+    std::vector<cplx> diag(n);
+    for (int k = 0; k < n; ++k) diag[k] = cplx(k + 1.0, 0.4 * (k + 1));
+    auto applyA = [&](const cplx* x, cplx* y) {
+        for (int i = 0; i < n; ++i) {
+            y[i] = diag[i] * x[i];
+            if (i + 1 < n) y[i] += cplx(0.3, -0.1) * x[i + 1];
+        }
+    };
+
+    arnoldi::Arnoldi<arnoldi::Kind::Nonsym, cplx> s("I", n, "LM", nev, ncv);
+    s.tol(1e-11).maxiter(500);
+    s.solve(applyA);
+
+    check("ComplexNonsym: converged", s.converged());
+    check("ComplexNonsym: nconv >= nev", s.num_converged() >= nev);
+
+    auto r = s.eigenpairs();  // -> ComplexNonsymResult
+    check("ComplexNonsym: values.size() == nev", (int)r.values.size() == nev);
+    check("ComplexNonsym: vectors size n*nev", (int)r.vectors.size() == n * nev);
+
+    // Eigenvalues: nev largest-magnitude diagonal entries.
+    std::vector<cplx> expect(diag);
+    std::sort(expect.begin(), expect.end(), [](const cplx& a, const cplx& b) { return std::abs(a) > std::abs(b); });
+    for (int i = 0; i < nev; ++i) {
+        double best = 1e30;
+        for (const auto& g : r.values) best = std::min(best, std::abs(g - expect[i]));
+        check("ComplexNonsym: eigenvalue matches diagonal", best < 1e-7);
+    }
+
+    // Eigenvector residuals ||A z_i - lambda_i z_i|| / ||z_i||.
+    std::vector<cplx> Az(n);
+    for (int i = 0; i < nev; ++i) {
+        applyA(&r.vectors[(std::size_t)i * n], Az.data());
+        double rn = 0, zn = 0;
+        for (int k = 0; k < n; ++k) {
+            rn += std::norm(Az[k] - r.values[i] * r.vectors[i * n + k]);
+            zn += std::norm(r.vectors[i * n + k]);
+        }
+        check("ComplexNonsym: eigenvector residual", std::sqrt(rn) / std::sqrt(zn) < 1e-7);
+    }
+}
+
+TEST_CASE("test_complex_nonsym_shift_invert", "[solver]") {
+    using cplx = std::complex<double>;
+    const int  n = 32, nev = 3, ncv = 12;
+    const cplx sigma(6.4, 2.5);
+
+    std::vector<cplx> diag(n);
+    for (int k = 0; k < n; ++k) diag[k] = cplx(k + 1.0, 0.6 * ((k % 4) + 1));
+    auto applyA   = [&](const cplx* x, cplx* y) { for (int i = 0; i < n; ++i) y[i] = diag[i] * x[i]; };
+    auto shinvert = [&](const cplx* x, cplx* y) { for (int i = 0; i < n; ++i) y[i] = x[i] / (diag[i] - sigma); };
+
+    arnoldi::Arnoldi<arnoldi::Kind::Nonsym, cplx> s("I", n, "LM", nev, ncv);
+    s.tol(1e-11).maxiter(500).mode(3);
+    s.solve(shinvert);
+    check("ComplexNonsym SI: converged", s.converged());
+
+    auto r = s.eigenpairs(true, sigma);  // complex shift
+
+    // Expect eigenvalues of A nearest sigma.
+    std::vector<cplx> expect(diag);
+    std::sort(expect.begin(), expect.end(),
+              [&](const cplx& a, const cplx& b) { return std::abs(a - sigma) < std::abs(b - sigma); });
+    for (int i = 0; i < nev; ++i) {
+        double best = 1e30;
+        for (const auto& g : r.values) best = std::min(best, std::abs(g - expect[i]));
+        check("ComplexNonsym SI: eigenvalue nearest sigma", best < 1e-6);
+    }
+    std::vector<cplx> Az(n);
+    for (int i = 0; i < nev; ++i) {
+        applyA(&r.vectors[(std::size_t)i * n], Az.data());
+        double rn = 0, zn = 0;
+        for (int k = 0; k < n; ++k) {
+            rn += std::norm(Az[k] - r.values[i] * r.vectors[i * n + k]);
+            zn += std::norm(r.vectors[i * n + k]);
+        }
+        check("ComplexNonsym SI: eigenvector residual", std::sqrt(rn) / std::sqrt(zn) < 1e-6);
+    }
+}
+
 TEST_CASE("test_herm_complex_double", "[solver]") {
     using cplx = std::complex<double>;
     const int n = 64, nev = 4, ncv = 12;

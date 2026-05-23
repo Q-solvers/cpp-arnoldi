@@ -72,6 +72,7 @@ jobs:
           ./build/examples/example_arnoldi_sym
           ./build/examples/example_arnoldi_nonsym
           ./build/examples/example_arnoldi_herm
+          ./build/examples/example_arnoldi_cnonsym
           ./build/examples/example_arnoldi_dsdrv1
           ./build/examples/example_arnoldi_dndrv1
           ./build/examples/example_arnoldi_dsdrv2
@@ -130,6 +131,7 @@ jobs:
           ./build/examples/example_arnoldi_sym
           ./build/examples/example_arnoldi_nonsym
           ./build/examples/example_arnoldi_herm
+          ./build/examples/example_arnoldi_cnonsym
           ./build/examples/example_arnoldi_dsdrv1
           ./build/examples/example_arnoldi_dndrv1
           ./build/examples/example_arnoldi_dsdrv2

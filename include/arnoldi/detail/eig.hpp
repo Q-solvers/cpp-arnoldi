@@ -91,6 +91,86 @@ namespace arnoldi::detail {
     stats.eigh += (t1 - t0);
   }
 
+  // cneigh — complex (non-Hermitian) counterpart of neigh. Computes the Ritz
+  // values (eigenvalues of the complex upper-Hessenberg H) and their Ritz
+  // estimates rnorm * |e_n^H y_j|, where y_j is the unit-2-norm eigenvector of
+  // H for ritz[j]. This is the complex sibling of dneigh/sneigh (port of
+  // ARPACK zneigh). It is simpler than the real neigh: complex arithmetic
+  // yields an upper-triangular Schur form, so there is no conjugate-pair
+  // (iconj) bookkeeping.
+  //
+  // Workspace:
+  //   workl : complex scratch, length >= n*n + 2*n
+  //           ( [0, n*n)  -> working copy of H / Schur factor T,
+  //             [n*n, n*n+2*n) -> ztrevc complex WORK )
+  //   rwork : real scratch, length >= n  (ztrevc real RWORK)
+  //   q     : complex scratch, n x n (Schur vectors, then eigenvectors of H)
+  // bounds is complex (imag part always zero) to match ARPACK zneigh, so the
+  // whole complex path (cngets / cnaup2 / cneupd) carries one complex Ritz
+  // estimate array and csortc can permute it directly.
+  template <typename Scalar>
+  void cneigh(real_t<Scalar> rnorm, int n, Scalar* h, int ldh, Scalar* ritz, Scalar* bounds, Scalar* q, int ldq, Scalar* workl,
+              real_t<Scalar>* rwork, int& ierr) {
+    using Real = real_t<Scalar>;
+    double t0, t1;
+    arscnd(t0);
+    int msglvl = debug.eigh;
+
+    if (msglvl > 2) debug.mout(n, n, h, ldh, "_neigh: Entering upper Hessenberg matrix H ");
+
+    // zlahqr overwrites its H argument with the Schur factor; work on a copy.
+    Ops<Scalar>::lacpy("All", n, n, h, ldh, workl, n);
+
+    // q starts as the identity; zlahqr accumulates the unitary Schur vectors
+    // into it (H = Q T Q^H).
+    Scalar zero = Scalar(0), one = Scalar(1);
+    Ops<Scalar>::laset_("All", &n, &n, &zero, &one, q, &ldq);
+
+    {
+      int wantt = 1, wantz = 1, ilo = 1, ihi = n;
+      Ops<Scalar>::lahqr_cmplx(&wantt, &wantz, &n, &ilo, &ihi, workl, &n, ritz, &ilo, &ihi, q, &ldq, &ierr);
+    }
+    if (ierr != 0) {
+      arscnd(t1);
+      stats.eigh += (t1 - t0);
+      return;
+    }
+
+    if (msglvl > 1) debug.vout(n, ritz, "_neigh: eigenvalues of H computed by zlahqr");
+
+    // Right eigenvectors of H, back-transformed through the Schur vectors Q
+    // (overwrite q). 'Back' multiplies the triangular-factor eigenvectors by
+    // the Q already sitting in vr.
+    {
+      int    select_dummy = 0, mm = n, m = 0;
+      Scalar vl_dummy{};
+      int    ldvl = 1;
+      Ops<Scalar>::trevc_cmplx("Right", "Back", &select_dummy, &n, workl, &n, &vl_dummy, &ldvl, q, &ldq, &mm, &m,
+                               &workl[n * n], rwork, &ierr);
+    }
+    if (ierr != 0) {
+      arscnd(t1);
+      stats.eigh += (t1 - t0);
+      return;
+    }
+
+    // Normalize each eigenvector to unit 2-norm, then the Ritz estimate is
+    // rnorm times the magnitude of its last component.
+    for (int j = 0; j < n; j++) {
+      Real temp = Ops<Scalar>::nrm2(n, &q[j * ldq], 1);
+      Ops<Scalar>::rscal(n, Real(1) / temp, &q[j * ldq], 1);
+      bounds[j] = Scalar(rnorm * std::abs(q[j * ldq + (n - 1)]), Real(0));
+    }
+
+    if (msglvl > 2) {
+      debug.vout(n, ritz, "_neigh: Ritz values (eigenvalues of H)");
+      debug.vout(n, bounds, "_neigh: Ritz estimates for the eigenvalues of H");
+    }
+
+    arscnd(t1);
+    stats.eigh += (t1 - t0);
+  }
+
   template <typename Real>
   void stqrb(int n, Real* d, Real* e, Real* z, Real* work, int& info) {
     const Real zero = Real(0), one = Real(1), two = Real(2), three = Real(3);

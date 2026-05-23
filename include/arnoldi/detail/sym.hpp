@@ -464,7 +464,10 @@ namespace arnoldi::detail {
       return;
     }
 
-    for (iter = 1; iter <= mxiter; ++iter) {
+    // Unbounded: the `iter > mxiter` test in the convergence-exit block below
+    // terminates the loop (matching ARPACK dsaup2), so a maxiter exhaustion
+    // routes through that block and reports nconv — not a leftover np.
+    for (iter = 1;; ++iter) {
       if (msglvl > 0) {
         int it = iter;
         detail::debug.ivout(1, &it, "_saup2: **** Start of major iteration number ****");
@@ -621,11 +624,7 @@ namespace arnoldi::detail {
           detail::debug.vout(nev - 1, &h[1], "_saup2: subdiagonal of compressed H matrix");
         }
       }
-    }
-
-    // Exceeded mxiter.
-    info = 1;
-    end_saup2();
+    }  // unreachable: the loop exits only through the convergence-exit return
   }
 
   // saupd — symmetric/Hermitian eigensolver entry point (callback).

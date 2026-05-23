@@ -86,6 +86,52 @@ namespace arnoldi::detail {
     }
   }
 
+  // cngets — complex non-Hermitian shift selection (port of ARPACK zngets).
+  // Much simpler than the real ngets: complex arithmetic needs no which->which
+  // remapping and no conjugate-pair (kev/np) adjustment, so it is a single
+  // sort by `which` followed by ordering the np shifts. Operates on the
+  // replicated complex Ritz set, hence no comm. ritz holds the shifts in its
+  // first np slots on return.
+  template <typename Scalar>
+  void cngets(int ishift, const char* which, int kev, int np, Scalar* ritz, Scalar* bounds) {
+    double t0, t1;
+    arscnd(t0);
+    int msglvl = debug.gets;
+
+    csortc<Scalar>(which, true, kev + np, ritz, bounds);
+    if (ishift == 1) csortc<Scalar>("SM", true, np, bounds, ritz);
+
+    arscnd(t1);
+    stats.gets += (t1 - t0);
+
+    if (msglvl > 0) {
+      debug.ivout(1, &kev, "_ngets: KEV is");
+      debug.ivout(1, &np, "_ngets: NP is");
+      debug.vout(kev + np, ritz, "_ngets: Eigenvalues of current H matrix ");
+      debug.vout(kev + np, bounds, "_ngets: Ritz estimates of the current KEV+NP Ritz values");
+    }
+  }
+
+  // cnconv — complex non-Hermitian convergence test (port of the inline check
+  // in znaup2). bounds is the complex Ritz-estimate array (imag part zero);
+  // a Ritz value is converged when |bound| <= tol * max(eps23, |ritz|).
+  template <typename Scalar>
+  void cnconv(int n, Scalar* ritz, Scalar* bounds, real_t<Scalar> tol, int& nconv_out) {
+    using Real = real_t<Scalar>;
+    double t0, t1;
+    arscnd(t0);
+    Real eps23 = Ops<Scalar>::lamch("Epsilon-Machine");
+    eps23      = std::pow(eps23, Real(2.0 / 3.0));
+    int nc     = 0;
+    for (int i = 0; i < n; i++) {
+      Real rtemp = std::max(eps23, std::abs(ritz[i]));
+      if (std::abs(bounds[i]) <= tol * rtemp) nc++;
+    }
+    nconv_out = nc;
+    arscnd(t1);
+    stats.conv += (t1 - t0);
+  }
+
   // sgets — symmetric shift selection.
   template <typename Real>
   void sgets(int ishift, const char* which, int kev, int np, Real* ritz, Real* bounds, Real* shifts) {

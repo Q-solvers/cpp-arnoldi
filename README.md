@@ -3,7 +3,7 @@
 
 # cpp-arnoldi (C++17)
 
-Header-only API for a C++ port of ARPACK’s symmetric and nonsymmetric eigenvalue drivers (`*aupd` / `*eupd`), with additional complex Hermitian support in the symmetric path.
+Header-only API for a C++ port of ARPACK’s symmetric and nonsymmetric eigenvalue drivers (`*aupd` / `*eupd`), covering real symmetric (`dsaupd`/`ssaupd`), real nonsymmetric (`dnaupd`/`snaupd`), complex non-Hermitian (`znaupd`/`cnaupd`), and complex Hermitian (via the symmetric path).
 
 ## Requirements
 

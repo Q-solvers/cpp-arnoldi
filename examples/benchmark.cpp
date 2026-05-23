@@ -1,13 +1,15 @@
 // Performance + correctness benchmark: C++ arnoldi::Arnoldi vs Fortran ARPACK
 //
-// Runs 4 driver problems (dsdrv1, dndrv1, dsdrv2, dndrv2) at multiple
-// problem sizes.  For each problem, both the C++ class API and the direct
-// Fortran reverse-communication interface are timed and their eigenvalues
-// compared.
+// Runs 5 driver problems (dsdrv1, dndrv1, dsdrv2, dndrv2, and zndrv1 — the
+// complex non-Hermitian znaupd/zneupd path) at multiple problem sizes. For
+// each, both the C++ class API and the direct Fortran reverse-communication
+// interface are timed and their eigenvalues compared. zndrv1 uses a
+// well-conditioned complex 2D operator (see zndrv1_av) so the two solvers
+// agree on eigenvalues at every size, like the real problems.
 //
-// The Fortran path calls dsaupd_/dseupd_/dnaupd_/dneupd_ through
-// extern "C" — they resolve to the bridge or to the real libarpack
-// depending on what this binary is linked against.
+// The Fortran path calls d{s,n}aupd_/d{s,n}eupd_ and znaupd_/zneupd_ through
+// extern "C" — they resolve to the real libarpack this binary is linked
+// against.
 //
 // Usage: benchmark [--reps 10] [--warmup 3]
 
@@ -55,6 +57,20 @@ void dneupd_(const int* rvec, const char* howmny, int* select, double* dr,
              double* workd, double* workl, const int* lworkl, int* info);
 void dcopy_(const int* n, const double* x, const int* incx,
             double* y, const int* incy);
+// Complex non-Hermitian (znaupd / zneupd): complex resid/v/workd/workl/d/z/
+// workev, real tol/rwork, complex sigma.
+void znaupd_(int* ido, const char* bmat, const int* n, const char* which,
+             const int* nev, const double* tol, std::complex<double>* resid, const int* ncv,
+             std::complex<double>* v, const int* ldv, int* iparam, int* ipntr,
+             std::complex<double>* workd, std::complex<double>* workl, const int* lworkl,
+             double* rwork, int* info);
+void zneupd_(const int* rvec, const char* howmny, int* select, std::complex<double>* d,
+             std::complex<double>* z, const int* ldz, const std::complex<double>* sigma,
+             std::complex<double>* workev, const char* bmat, const int* n, const char* which,
+             const int* nev, const double* tol, std::complex<double>* resid, const int* ncv,
+             std::complex<double>* v, const int* ldv, int* iparam, int* ipntr,
+             std::complex<double>* workd, std::complex<double>* workl, const int* lworkl,
+             double* rwork, int* info);
 }
 
 using Clock = std::chrono::high_resolution_clock;
@@ -78,20 +94,27 @@ static Timing time_fn(Fn&& fn, int warmup, int reps) {
     return {t[reps / 2], t.front(), t.back()};
 }
 
-// Eigenvalue comparison via unordered-set matching by magnitude.
+// Eigenvalue comparison via greedy nearest-neighbour matching. Sorting by
+// magnitude alone cannot disambiguate complex-conjugate pairs (which share a
+// magnitude), so for each a[i] we match the closest unused b[j].
 static double eig_max_error(std::vector<Eig> a, std::vector<Eig> b) {
     auto mag = [](Eig z) { return std::sqrt(z.first * z.first + z.second * z.second); };
-    auto cmp = [&](const Eig& x, const Eig& y) { return mag(x) < mag(y); };
-    std::sort(a.begin(), a.end(), cmp);
-    std::sort(b.begin(), b.end(), cmp);
     double max_err = 0.0;
     int m = std::min(a.size(), b.size());
+    std::vector<char> used(b.size(), 0);
     for (int i = 0; i < m; ++i) {
-        double dr = a[i].first - b[i].first;
-        double di = a[i].second - b[i].second;
-        double err = std::sqrt(dr * dr + di * di);
+        int best = -1;
+        double bd = 1e300;
+        for (int j = 0; j < (int)b.size(); ++j) {
+            if (used[j]) continue;
+            double dr = a[i].first - b[j].first, di = a[i].second - b[j].second;
+            double d = std::sqrt(dr * dr + di * di);
+            if (d < bd) { bd = d; best = j; }
+        }
+        if (best < 0) break;
+        used[best] = 1;
         double scale = std::max(1e-14, mag(a[i]));
-        max_err = std::max(max_err, err / scale);
+        max_err = std::max(max_err, bd / scale);
     }
     return max_err;
 }
@@ -322,6 +345,95 @@ static std::vector<Eig> f90_dndrv2(int n) {
     return out;
 }
 
+// Complex non-Hermitian operator (zndrv1): the complex analogue of dndrv1's 2D
+// convection-diffusion operator with a diagonal i*gamma shift, on an nx*nx grid
+// (n = nx^2).
+//
+// Why not ARPACK's own znsimp (conv-diff, rho=100)? That operator is the
+// textbook exponentially-ill-conditioned non-normal matrix: it agrees with
+// ARPACK to ~1e-15 at its native n=100, but at large n its LM eigenvalues are
+// numerically uncomputable — verified by a dense zgeev cross-check at n=5000,
+// where zgeev, C++ Arnoldi and Fortran ARPACK each give *different* eigenvalues
+// (all valid in backward error). Eigenvalue agreement there is impossible for
+// ANY two implementations. Here we use mild convection (rho=10, well below the
+// onset of ill-conditioning) plus an i*gamma shift so the spectrum is genuinely
+// complex AND well-conditioned, and the smallest-magnitude (SM) eigenvalues —
+// the well-separated low modes — agree to ~1e-13 across solvers at every size.
+static constexpr double ZN_RHO = 10.0, ZN_GAMMA = 10.0;
+
+// tv — one nx-block: tridiag(dl, dd, du); the diagonal carries the i*gamma shift.
+static void zndrv1_tv(int nx, const std::complex<double>* x, std::complex<double>* y) {
+    using cd = std::complex<double>;
+    double h = 1.0 / (nx + 1), h2 = h * h;
+    cd     dd(4.0 / h2, ZN_GAMMA);
+    double dl = -1.0 / h2 - 0.5 * ZN_RHO / h;
+    double du = -1.0 / h2 + 0.5 * ZN_RHO / h;
+    y[0] = dd * x[0] + du * x[1];
+    for (int j = 1; j < nx - 1; ++j) y[j] = dl * x[j - 1] + dd * x[j] + du * x[j + 1];
+    y[nx - 1] = dl * x[nx - 2] + dd * x[nx - 1];
+}
+
+// av — full operator: block-tridiagonal, off-diagonal blocks are -1/h2 * I.
+static void zndrv1_av(int nx, const std::complex<double>* v, std::complex<double>* w) {
+    double h2 = 1.0 / ((nx + 1.0) * (nx + 1.0));
+    double coup = -1.0 / h2;
+    zndrv1_tv(nx, v, w);
+    for (int k = 0; k < nx; ++k) w[k] += coup * v[nx + k];
+    for (int j = 2; j < nx; ++j) {
+        int lo = (j - 1) * nx;
+        zndrv1_tv(nx, v + lo, w + lo);
+        for (int k = 0; k < nx; ++k) {
+            w[lo + k] += coup * v[lo - nx + k];
+            w[lo + k] += coup * v[lo + nx + k];
+        }
+    }
+    int lo = (nx - 1) * nx;
+    zndrv1_tv(nx, v + lo, w + lo);
+    for (int k = 0; k < nx; ++k) w[lo + k] += coup * v[lo - nx + k];
+}
+
+static std::vector<Eig> cpp_zndrv1(int nx) {
+    using cd = std::complex<double>;
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
+    arnoldi::Arnoldi<arnoldi::Kind::Nonsym, cd> s("I", n, "SM", nev, ncv);
+    s.tol(0.0).maxiter(500).mode(1).ishift(1);
+    s.solve([&](const cd* x, cd* y) { zndrv1_av(nx, x, y); });
+    auto r = s.eigenpairs(true, cd(0.0, 0.0));
+    std::vector<Eig> out;
+    for (int i = 0; i < s.num_converged(); ++i) out.push_back({r.values[i].real(), r.values[i].imag()});
+    return out;
+}
+
+static std::vector<Eig> f90_zndrv1(int nx) {
+    using cd = std::complex<double>;
+    int n = nx * nx, nev = 4, ncv = std::min(50, n - 1);
+    int ldv = n, lworkl = 3 * ncv * ncv + 5 * ncv;
+    double tol = 0.0;
+    cd sigma(0.0, 0.0);
+    std::vector<cd> v(ldv * ncv), workd(3 * n), workl(lworkl), resid(n), d(nev + 1), workev(2 * ncv);
+    std::vector<double> rwork(ncv);
+    std::vector<int> sel(ncv);
+    int iparam[11] = {}, ipntr[14] = {};
+    iparam[0] = 1; iparam[2] = 500; iparam[6] = 1;
+    int ido = 0, info = 0;
+    while (true) {
+        znaupd_(&ido, "I", &n, "SM", &nev, &tol, resid.data(), &ncv,
+                v.data(), &ldv, iparam, ipntr, workd.data(), workl.data(), &lworkl, rwork.data(), &info);
+        if (ido == 1 || ido == -1)
+            zndrv1_av(nx, &workd[ipntr[0] - 1], &workd[ipntr[1] - 1]);
+        else
+            break;
+    }
+    int rvec = 1;
+    zneupd_(&rvec, "A", sel.data(), d.data(), v.data(), &ldv, &sigma, workev.data(),
+            "I", &n, "SM", &nev, &tol, resid.data(), &ncv,
+            v.data(), &ldv, iparam, ipntr, workd.data(), workl.data(), &lworkl, rwork.data(), &info);
+    int nc = iparam[4];
+    std::vector<Eig> out;
+    for (int i = 0; i < nc; ++i) out.push_back({d[i].real(), d[i].imag()});
+    return out;
+}
+
 #ifdef ARNOLDI_USE_CUDA
 __global__ void bench_laplacian_2d(int nx, int n, double inv_h2,
                                     const double* v, double* w) {
@@ -399,8 +511,8 @@ static void print_summary(const std::vector<std::pair<const char*, std::vector<P
     std::printf("\n");
     std::printf(" %s\n", std::string(W, '-').c_str());
 
-    const char* names[] = {"dsdrv1", "dndrv1", "dsdrv2", "dndrv2"};
-    for (int p = 0; p < 4; ++p) {
+    const char* names[] = {"dsdrv1", "dndrv1", "dsdrv2", "dndrv2", "zndrv1"};
+    for (int p = 0; p < 5; ++p) {
         std::printf(" %-10s", names[p]);
         for (auto& [_, rows] : tiers) {
             for (auto& r : rows) {
@@ -470,6 +582,16 @@ int main(int argc, char* argv[]) {
             auto ft = time_fn([&]{ fe = f90_dndrv2(sz.n); }, warmup, reps);
             double err = eig_max_error(ce, fe);
             rows.push_back({"dndrv2", sz.n, 4, ct, ft, err, (int)ce.size(), (int)fe.size()});
+        }
+        {
+            // Complex non-Hermitian (znaupd / zneupd vs C++ cnaupd / cneupd):
+            // a well-conditioned complex 2D operator whose SM eigenvalues both
+            // solvers agree on (see zndrv1_av for why not ARPACK's znsimp).
+            std::vector<Eig> ce, fe;
+            auto ct = time_fn([&]{ ce = cpp_zndrv1(nx); }, warmup, reps);
+            auto ft = time_fn([&]{ fe = f90_zndrv1(nx); }, warmup, reps);
+            double err = eig_max_error(ce, fe);
+            rows.push_back({"zndrv1", n2d, 4, ct, ft, err, (int)ce.size(), (int)fe.size()});
         }
 
 #ifdef ARNOLDI_USE_CUDA

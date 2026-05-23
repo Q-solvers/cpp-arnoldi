@@ -42,7 +42,7 @@ Kernels and LAPACK wrappers: `kernels.hpp`, `lapack_extra.hpp`.
 
 ### Stubs (exit 79)
 
-Remaining names include: **band** family (`*band`, `*bdr*`), **complex nonsymmetric** drivers, and **nonsymmetric examples that require complex tridiagonal solves** (`dndrv5`, `dndrv6`, `sndrv5`, `sndrv6` — Fortran uses `zgttrf`/`zgttrs`).
+Remaining names include: the **band** family (`*band`, `*bdr*`) and **nonsymmetric examples that require complex tridiagonal solves** (`dndrv5`, `dndrv6`, `sndrv5`, `sndrv6` — Fortran uses `zgttrf`/`zgttrs`).
 
 ### Parallel (not in this package)
 
@@ -50,4 +50,4 @@ Remaining names include: **band** family (`*band`, `*bdr*`), **complex nonsymmet
 
 ### Complex nonsymmetric (`cnaupd` / `znaupd`)
 
-Programs such as `znsimp`, `cnsimp`, `cndrv*`, `zndrv*` need a complex nonsymmetric callback path not present yet.
+The complex non-Hermitian path is implemented (`arnoldi::Arnoldi<Kind::Nonsym, std::complex<T>>`, modes 1/2/3; see `arnoldi_cnonsym.cpp`). Direct ports of the Fortran reference drivers `znsimp`, `cnsimp`, `cndrv*`, `zndrv*` are not yet bundled, but the underlying solver they need is now available.

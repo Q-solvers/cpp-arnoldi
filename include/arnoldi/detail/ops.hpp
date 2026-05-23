@@ -309,11 +309,18 @@ namespace arnoldi::detail {
       else if constexpr (std::is_same_v<Scalar, float>)
         sger_(&m, &n, &alpha, x, &incx, y, &incy, a, &lda);
     }
-    static Real lanhs(const char* norm, int n, const Scalar* a, int lda, Scalar* work) {
+    // LAPACK xlanhs takes a REAL work array (only referenced for the
+    // infinity-norm). For real Scalar, Real == Scalar, so existing callers
+    // that pass a Scalar* are unaffected.
+    static Real lanhs(const char* norm, int n, const Scalar* a, int lda, Real* work) {
       if constexpr (std::is_same_v<Scalar, double>)
         return dlanhs(norm, n, a, lda, work);
       else if constexpr (std::is_same_v<Scalar, float>)
         return ::slanhs_(norm, &n, a, &lda, work);
+      else if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        return ::zlanhs_(norm, &n, a, &lda, work);
+      else
+        return ::clanhs_(norm, &n, a, &lda, work);
     }
 
     static void lacpy(const char* uplo, int m, int n, const Scalar* a, int lda, Scalar* b, int ldb) {
@@ -351,6 +358,10 @@ namespace arnoldi::detail {
         ::dlaset_(uplo, m, n, alpha, beta, a, lda);
       else if constexpr (std::is_same_v<Scalar, float>)
         ::slaset_(uplo, m, n, alpha, beta, a, lda);
+      else if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::zlaset_(uplo, m, n, alpha, beta, a, lda);
+      else
+        ::claset_(uplo, m, n, alpha, beta, a, lda);
     }
     static void larfg_(const int* n, Scalar* alpha, Scalar* x, const int* incx, Scalar* tau) {
       if constexpr (std::is_same_v<Scalar, double>)
@@ -386,18 +397,59 @@ namespace arnoldi::detail {
       else if constexpr (std::is_same_v<Scalar, float>)
         ::strevc_(side, howmny, select, n, t, ldt, vl, ldvl, vr, ldvr, mm, m, work, info);
     }
+    // Complex Hessenberg Schur decomposition (zlahqr / clahqr). Unlike the
+    // real lahqr_ (which returns eigenvalues split into wr/wi), the complex
+    // routine returns a single complex eigenvalue array w and has no
+    // double-shift conjugate-pair machinery. Only complex Scalars are valid.
+    static void lahqr_cmplx(const int* wantt, const int* wantz, const int* n, const int* ilo, const int* ihi, Scalar* h,
+                            const int* ldh, Scalar* w, const int* iloz, const int* ihiz, Scalar* z, const int* ldz, int* info) {
+      if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::zlahqr_(wantt, wantz, n, ilo, ihi, h, ldh, w, iloz, ihiz, z, ldz, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::clahqr_(wantt, wantz, n, ilo, ihi, h, ldh, w, iloz, ihiz, z, ldz, info);
+    }
+    // Eigenvectors of a complex (quasi-)triangular Schur factor (ztrevc /
+    // ctrevc). The complex routines carry an extra real RWORK array that the
+    // real trevc_ lacks. Only complex Scalars are valid.
+    static void trevc_cmplx(const char* side, const char* howmny, const int* select, const int* n, Scalar* t, const int* ldt,
+                            Scalar* vl, const int* ldvl, Scalar* vr, const int* ldvr, const int* mm, int* m, Scalar* work,
+                            Real* rwork, int* info) {
+      if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::ztrevc_(side, howmny, select, n, t, ldt, vl, ldvl, vr, ldvr, mm, m, work, rwork, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::ctrevc_(side, howmny, select, n, t, ldt, vl, ldvl, vr, ldvr, mm, m, work, rwork, info);
+    }
+    // Complex Givens rotation (zlartg / clartg). The cosine cs is REAL while
+    // the sine sn and r are complex — different from the real lartg_ where all
+    // are Scalar. Only complex Scalars are valid.
+    static void lartg_cmplx(const Scalar* f, const Scalar* g, Real* cs, Scalar* sn, Scalar* r) {
+      if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::zlartg_(f, g, cs, sn, r);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::clartg_(f, g, cs, sn, r);
+    }
     static void geqr2_(const int* m, const int* n, Scalar* a, const int* lda, Scalar* tau, Scalar* work, int* info) {
       if constexpr (std::is_same_v<Scalar, double>)
         ::dgeqr2_(m, n, a, lda, tau, work, info);
       else if constexpr (std::is_same_v<Scalar, float>)
         ::sgeqr2_(m, n, a, lda, tau, work, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::zgeqr2_(m, n, a, lda, tau, work, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::cgeqr2_(m, n, a, lda, tau, work, info);
     }
+    // orm2r_ dispatches to the unitary (zunm2r/cunm2r) routine for complex
+    // Scalars; the signature is identical to the real orthogonal orm2r.
     static void orm2r_(const char* side, const char* trans, const int* m, const int* n, const int* k, const Scalar* a,
                        const int* lda, const Scalar* tau, Scalar* c, const int* ldc, Scalar* work, int* info) {
       if constexpr (std::is_same_v<Scalar, double>)
         ::dorm2r_(side, trans, m, n, k, a, lda, tau, c, ldc, work, info);
       else if constexpr (std::is_same_v<Scalar, float>)
         ::sorm2r_(side, trans, m, n, k, a, lda, tau, c, ldc, work, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::zunm2r_(side, trans, m, n, k, a, lda, tau, c, ldc, work, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::cunm2r_(side, trans, m, n, k, a, lda, tau, c, ldc, work, info);
     }
     static void trsen_(const char* job, const char* compq, const int* select, const int* n, Scalar* t, const int* ldt, Scalar* q,
                        const int* ldq, Scalar* wr, Scalar* wi, int* m, Scalar* s, Scalar* sep, Scalar* work, const int* lwork,
@@ -407,12 +459,35 @@ namespace arnoldi::detail {
       else if constexpr (std::is_same_v<Scalar, float>)
         ::strsen_(job, compq, select, n, t, ldt, q, ldq, wr, wi, m, s, sep, work, lwork, iwork, liwork, info);
     }
+    // Complex Schur reordering (ztrsen / ctrsen). Unlike the real trsen_ there
+    // is one complex eigenvalue array w (no wr/wi) and no integer workspace;
+    // s and sep are real. Only complex Scalars are valid.
+    static void trsen_cmplx(const char* job, const char* compq, const int* select, const int* n, Scalar* t, const int* ldt,
+                            Scalar* q, const int* ldq, Scalar* w, int* m, Real* s, Real* sep, Scalar* work, const int* lwork,
+                            int* info) {
+      if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::ztrsen_(job, compq, select, n, t, ldt, q, ldq, w, m, s, sep, work, lwork, info);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::ctrsen_(job, compq, select, n, t, ldt, q, ldq, w, m, s, sep, work, lwork, info);
+    }
     static void trmm_(const char* side, const char* uplo, const char* transa, const char* diag, const int* m, const int* n,
                       const Scalar* alpha, const Scalar* a, const int* lda, Scalar* b, const int* ldb) {
       if constexpr (std::is_same_v<Scalar, double>)
         ::dtrmm_(side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb);
       else if constexpr (std::is_same_v<Scalar, float>)
         ::strmm_(side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb);
+      else if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        ::ztrmm_(side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        ::ctrmm_(side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb);
+    }
+    // Unconjugated rank-1 update (zgeru / cgeru), value-passing alpha. Only
+    // complex Scalars are valid (the real ger lives above).
+    static void geru(int m, int n, Scalar alpha, const Scalar* x, int incx, const Scalar* y, int incy, Scalar* a, int lda) {
+      if constexpr (std::is_same_v<Scalar, std::complex<double>>)
+        zgeru(m, n, alpha, x, incx, y, incy, a, lda);
+      else if constexpr (std::is_same_v<Scalar, std::complex<float>>)
+        cgeru(m, n, alpha, x, incx, y, incy, a, lda);
     }
     static void lae2_(const Scalar* a, const Scalar* b, const Scalar* c, Scalar* rt1, Scalar* rt2) {
       if constexpr (std::is_same_v<Scalar, double>)

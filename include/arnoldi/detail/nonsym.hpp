@@ -466,7 +466,10 @@ namespace arnoldi::detail {
       return;
     }
 
-    for (iter = 1; iter <= mxiter; ++iter) {
+    // Unbounded: the `iter > mxiter` test in the convergence-exit block below
+    // terminates the loop (matching ARPACK dnaup2), so a maxiter exhaustion
+    // routes through that block and reports nconv — not a leftover np.
+    for (iter = 1;; ++iter) {
       if (msglvl > 0) {
         int it = iter;
         detail::debug.ivout(1, &it, "_naup2: **** Start of major iteration number ****");
@@ -629,11 +632,7 @@ namespace arnoldi::detail {
         detail::debug.vout(1, &rnorm, "_naup2: B-norm of residual for compressed factorization");
         detail::debug.mout(nev, nev, h, ldh, "_naup2: Compressed upper Hessenberg matrix H");
       }
-    }
-
-    // Exceeded mxiter.
-    info = 1;
-    end_naup2();
+    }  // unreachable: the loop exits only through the convergence-exit return
   }
 
   // naupd — nonsymmetric eigensolver entry point (callback version).

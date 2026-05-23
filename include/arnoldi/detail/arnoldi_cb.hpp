@@ -16,6 +16,7 @@
 //
 //   arnoldi::detail::naupd<double>("G", ..., info, op, bop);
 
+#include <arnoldi/detail/cnonsym.hpp>
 #include <arnoldi/detail/getv0.hpp>
 #include <arnoldi/detail/nonsym.hpp>
 #include <arnoldi/detail/sym.hpp>

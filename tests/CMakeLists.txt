@@ -12,7 +12,7 @@ FetchContent_MakeAvailable(Catch2)
 list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
 include(Catch)
 
-foreach(_test IN ITEMS test_validation test_getv0 test_solver test_helpers test_modes test_low_level_validation)
+foreach(_test IN ITEMS test_validation test_getv0 test_solver test_helpers test_modes test_low_level_validation test_cnonsym)
     add_executable(${_test} ${_test}.cpp)
     target_link_libraries(${_test} PRIVATE arnoldi Catch2::Catch2WithMain)
     catch_discover_tests(${_test})

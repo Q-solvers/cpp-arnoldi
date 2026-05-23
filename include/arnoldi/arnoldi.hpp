@@ -7,6 +7,9 @@
 //   Kind::Nonsym + real Scalar          → dnaupd/dneupd, snaupd/sneupd
 //                                         (complex eigenvalues returned as
 //                                          conjugate pairs in two real arrays)
+//   Kind::Nonsym + std::complex<Real>   → znaupd/zneupd, cnaupd/cneupd
+//                                         (complex non-Hermitian; eigenvalues
+//                                          as one complex array — CpuBackend only)
 //   Kind::Herm   + std::complex<Real>   → Hermitian via saupd<complex<Real>>
 //
 // Usage:
@@ -50,6 +53,56 @@ namespace arnoldi {
     template <class T>
     inline constexpr bool is_complex_v = is_complex<T>::value;
 
+    // Per-solver-kind workspace. Owns every buffer whose size or scalar type
+    // depends on (Kind, Scalar, Backend), so the Arnoldi class is freed from a
+    // thicket of `if constexpr` member declarations. The length-n / Krylov
+    // buffers (resid, v, workd, workc) live on the backend and are
+    // device-resident under a device backend; the small Hessenberg / Ritz
+    // bookkeeping (workl, workev, rwork) is always host-resident.
+    //
+    // The complex non-Hermitian path is the only kind whose projected matrix
+    // is complex, so it is the only one with a complex `workl` / `workev` and
+    // a separate real `rwork`. Every other kind reduces to a real Hessenberg
+    // (nonsym) or real tridiagonal (sym / Hermitian).
+    template <Kind K, typename Scalar, typename Backend>
+    struct Workspace {
+      using real_type = typename real_of<Scalar>::type;
+
+      static constexpr bool is_nonsym  = (K == Kind::Nonsym);
+      static constexpr bool is_cnonsym = is_nonsym && is_complex_v<Scalar>;
+
+      // workl / workev scalar type: complex only for the complex non-Hermitian
+      // path; real for everything else.
+      using book_type = std::conditional_t<is_cnonsym, Scalar, real_type>;
+
+      template <typename T>
+      using device_buffer = typename arnoldi::detail::buffer_traits<Backend, T>::vector_type;
+
+      device_buffer<Scalar>  resid, v, workd, workc;
+      std::vector<book_type> workl, workev;
+      std::vector<real_type> rwork;
+      int                    lworkl = 0;
+
+      void allocate(int n, int ncv, int ldv) {
+        resid.assign(static_cast<std::size_t>(n), Scalar{});
+        v.assign(static_cast<std::size_t>(ldv) * ncv, Scalar{});
+        workd.assign(static_cast<std::size_t>(3 * n), Scalar{});
+        workc.assign(static_cast<std::size_t>(ncv), Scalar{});
+
+        if constexpr (is_cnonsym) {
+          lworkl = 3 * ncv * ncv + 5 * ncv;
+          workev.assign(static_cast<std::size_t>(2 * ncv), book_type{});
+          rwork.assign(static_cast<std::size_t>(ncv), real_type{});
+        } else if constexpr (is_nonsym) {
+          lworkl = 3 * ncv * ncv + 6 * ncv;
+          workev.assign(static_cast<std::size_t>(3 * ncv), book_type{});
+        } else {  // Sym / Herm — real tridiagonal projected matrix
+          lworkl = ncv * ncv + 8 * ncv;
+        }
+        workl.assign(static_cast<std::size_t>(lworkl), book_type{});
+      }
+    };
+
   }  // namespace detail
 
   template <Kind K, typename Scalar, typename Comm = SerialComm, typename Backend = arnoldi::detail::CpuBackend>
@@ -66,9 +119,8 @@ namespace arnoldi {
     static_assert(K != Kind::Sym || !detail::is_complex_v<Scalar>,
                   "Kind::Sym requires a real Scalar (use Kind::Herm for complex Hermitian)");
 
-    static_assert(K != Kind::Nonsym || !detail::is_complex_v<Scalar>,
-                  "Kind::Nonsym requires a real Scalar "
-                  "(complex nonsymmetric znaupd/cnaupd is not implemented in arpack_callback)");
+    // Kind::Nonsym accepts either a real Scalar (dnaupd/snaupd) or a complex
+    // Scalar (znaupd/cnaupd — the complex non-Hermitian path).
 
     static_assert(K != Kind::Herm || detail::is_complex_v<Scalar>,
                   "Kind::Herm requires a complex Scalar (std::complex<float/double>)");
@@ -103,18 +155,7 @@ namespace arnoldi {
         if (ncv_ <= nev_) throw std::invalid_argument("Arnoldi<Sym/Herm>: ncv must satisfy ncv > nev");
       }
 
-      resid_.assign(static_cast<std::size_t>(n_), Scalar{});
-      v_.assign(static_cast<std::size_t>(ldv_) * ncv_, Scalar{});
-      workd_.assign(static_cast<std::size_t>(3 * n_), Scalar{});
-      workc_.assign(static_cast<std::size_t>(ncv_), Scalar{});
-
-      if constexpr (K == Kind::Nonsym) {
-        lworkl_ = 3 * ncv_ * ncv_ + 6 * ncv_;
-        workev_.assign(static_cast<std::size_t>(3 * ncv_), real_type{});
-      } else {
-        lworkl_ = ncv_ * ncv_ + 8 * ncv_;
-      }
-      workl_.assign(static_cast<std::size_t>(lworkl_), real_type{});
+      ws_.allocate(n_, ncv_, ldv_);
 
       iparam_[0] = 1;
       iparam_[2] = 300;
@@ -142,7 +183,7 @@ namespace arnoldi {
     // is a HOST pointer; under CudaBackend the data is staged H->D once,
     // here, into the device-resident resid_ buffer.
     Arnoldi& initial_resid(const Scalar* r) {
-      arnoldi::detail::buffer_traits<Backend, scalar_type>::copy_from_host(resid_, r, static_cast<std::size_t>(n_));
+      arnoldi::detail::buffer_traits<Backend, scalar_type>::copy_from_host(ws_.resid, r, static_cast<std::size_t>(n_));
       info_in_ = 1;
       return *this;
     }
@@ -153,7 +194,7 @@ namespace arnoldi {
     // is SFINAE'd out under CpuBackend.
     template <typename B = Backend, std::enable_if_t<!std::is_same_v<B, arnoldi::detail::CpuBackend>, int> = 0>
     Arnoldi& initial_resid_device(const Scalar* r) {
-      arnoldi::detail::buffer_traits<B, scalar_type>::copy_from_device(resid_, r, static_cast<std::size_t>(n_));
+      arnoldi::detail::buffer_traits<B, scalar_type>::copy_from_device(ws_.resid, r, static_cast<std::size_t>(n_));
       info_in_ = 1;
       return *this;
     }
@@ -192,8 +233,20 @@ namespace arnoldi {
       std::vector<real_type>   values;   // size nev (Hermitian → real)
       std::vector<scalar_type> vectors;  // n × nev complex
     };
+    // Complex non-Hermitian: eigenvalues are genuinely complex (no re/im split,
+    // no conjugate-pair padding), so the result is one complex array of size
+    // nev plus an n × nev complex eigenvector matrix.
+    struct ComplexNonsymResult {
+      std::vector<scalar_type> values;   // size nev
+      std::vector<scalar_type> vectors;  // n × nev (column-major), empty if !rvec
+    };
 
-    using Result = std::conditional_t<K == Kind::Sym, SymResult, std::conditional_t<K == Kind::Nonsym, NonsymResult, HermResult>>;
+    static constexpr bool is_complex_nonsym = (K == Kind::Nonsym) && detail::is_complex_v<Scalar>;
+
+    using Result = std::conditional_t<
+        K == Kind::Sym, SymResult,
+        std::conditional_t<K == Kind::Herm, HermResult,
+                           std::conditional_t<is_complex_nonsym, ComplexNonsymResult, NonsymResult>>>;
 
     // Sym / Herm result with eigenvectors left on the device. Eigenvalues are
     // always host-resident (they come out of the ncv-sized Hessenberg
@@ -211,10 +264,16 @@ namespace arnoldi {
       return extract_(compute_vectors, sigma);
     }
 
-    // Nonsym overload: separate real/imag parts of the shift.
-    template <Kind KK = K, std::enable_if_t<KK == Kind::Nonsym, int> = 0>
+    // Real nonsymmetric overload: separate real/imag parts of the shift.
+    template <Kind KK = K, std::enable_if_t<KK == Kind::Nonsym && !detail::is_complex_v<Scalar>, int> = 0>
     Result eigenpairs(bool compute_vectors = true, real_type sigmar = real_type{}, real_type sigmai = real_type{}) {
       return extract_(compute_vectors, sigmar, sigmai);
+    }
+
+    // Complex non-Hermitian overload: a single complex shift.
+    template <Kind KK = K, std::enable_if_t<KK == Kind::Nonsym && detail::is_complex_v<Scalar>, int> = 0>
+    Result eigenpairs(bool compute_vectors = true, scalar_type sigma = scalar_type{}) {
+      return extract_cnonsym_(compute_vectors, sigma);
     }
 
     // Sym / Herm only, device backends only: extract eigenpairs leaving the
@@ -231,8 +290,9 @@ namespace arnoldi {
       auto bref = backend_.ref();
       arnoldi::detail::seupd<Scalar, Backend>(bref, compute_vectors, "A", out.values.data(),
                                               compute_vectors ? out.vectors.data() : nullptr, n_, sigma, bmat_.c_str(), n_,
-                                              which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(), ldv_, iparam_.data(),
-                                              ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_, comm_);
+                                              which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_, ws_.v.data(), ldv_,
+                                              iparam_.data(), ipntr_.data(), ws_.workd.data(), ws_.workl.data(), ws_.lworkl,
+                                              info_, comm_);
       return out;
     }
 
@@ -242,25 +302,34 @@ namespace arnoldi {
     int              num_op_applies() const noexcept { return iparam_[8]; }
     int              info() const noexcept { return info_; }
 
-    const Scalar*    v() const noexcept { return v_.data(); }
-    Scalar*          workd() noexcept { return workd_.data(); }
-    const real_type* workl() const noexcept { return workl_.data(); }
-    const int*       iparam() const noexcept { return iparam_.data(); }
-    const int*       ipntr() const noexcept { return ipntr_.data(); }
+    // workl is real for sym/Herm/real-nonsym and complex for the complex
+    // non-Hermitian path; the accessor reports whichever the workspace holds.
+    using workl_type = typename detail::Workspace<K, scalar_type, Backend>::book_type;
+
+    const Scalar*     v() const noexcept { return ws_.v.data(); }
+    Scalar*           workd() noexcept { return ws_.workd.data(); }
+    const workl_type* workl() const noexcept { return ws_.workl.data(); }
+    const int*        iparam() const noexcept { return iparam_.data(); }
+    const int*        ipntr() const noexcept { return ipntr_.data(); }
 
   private:
     template <class Op, class Bop>
     void dispatch_aupd_(Op&& op, Bop&& bop) {
       auto bref = backend_.ref();
-      if constexpr (K == Kind::Nonsym) {
-        arnoldi::detail::naupd<real_type, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_,
-                                                   v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(),
-                                                   workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+      if constexpr (is_complex_nonsym) {
+        arnoldi::detail::cnaupd<scalar_type, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(),
+                                                      ncv_, ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                      ws_.workc.data(), ws_.workl.data(), ws_.lworkl, ws_.rwork.data(), info_,
+                                                      std::forward<Op>(op), std::forward<Bop>(bop), comm_);
+      } else if constexpr (K == Kind::Nonsym) {
+        arnoldi::detail::naupd<real_type, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_,
+                                                   ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                   ws_.workc.data(), ws_.workl.data(), ws_.lworkl, info_, std::forward<Op>(op),
                                                    std::forward<Bop>(bop), comm_);
       } else {  // Sym or Herm
-        arnoldi::detail::saupd<Scalar, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_,
-                                                v_.data(), ldv_, iparam_.data(), ipntr_.data(), workd_.data(),
-                                                workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+        arnoldi::detail::saupd<Scalar, Backend>(bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_,
+                                                ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                ws_.workc.data(), ws_.workl.data(), ws_.lworkl, info_, std::forward<Op>(op),
                                                 std::forward<Bop>(bop), comm_);
       }
     }
@@ -268,15 +337,20 @@ namespace arnoldi {
     template <class Op>
     void dispatch_aupd_(Op&& op) {
       auto bref = backend_.ref();
-      if constexpr (K == Kind::Nonsym) {
+      if constexpr (is_complex_nonsym) {
+        arnoldi::detail::cnaupd<scalar_type, Backend>(
+            bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_, ws_.v.data(), ldv_, iparam_.data(),
+            ipntr_.data(), ws_.workd.data(), ws_.workc.data(), ws_.workl.data(), ws_.lworkl, ws_.rwork.data(), info_,
+            std::forward<Op>(op), [](const Scalar*, Scalar*) {}, comm_);
+      } else if constexpr (K == Kind::Nonsym) {
         arnoldi::detail::naupd<real_type, Backend>(
-            bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(), ldv_, iparam_.data(),
-            ipntr_.data(), workd_.data(), workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+            bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_, ws_.v.data(), ldv_, iparam_.data(),
+            ipntr_.data(), ws_.workd.data(), ws_.workc.data(), ws_.workl.data(), ws_.lworkl, info_, std::forward<Op>(op),
             [](const real_type*, real_type*) {}, comm_);
       } else {
         arnoldi::detail::saupd<Scalar, Backend>(
-            bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(), ldv_, iparam_.data(),
-            ipntr_.data(), workd_.data(), workc_.data(), workl_.data(), lworkl_, info_, std::forward<Op>(op),
+            bref, bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_, ws_.v.data(), ldv_, iparam_.data(),
+            ipntr_.data(), ws_.workd.data(), ws_.workc.data(), ws_.workl.data(), ws_.lworkl, info_, std::forward<Op>(op),
             [](const Scalar*, Scalar*) {}, comm_);
       }
     }
@@ -290,9 +364,9 @@ namespace arnoldi {
       if constexpr (std::is_same_v<Backend, arnoldi::detail::CpuBackend>) {
         // CPU: seupd writes the final V*S directly into host out.vectors.
         arnoldi::detail::seupd<Scalar, Backend>(bref, rvec, "A", out.values.data(), rvec ? out.vectors.data() : nullptr, n_, sigma,
-                                                bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(),
-                                                ldv_, iparam_.data(), ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_,
-                                                comm_);
+                                                bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_,
+                                                ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                ws_.workl.data(), ws_.lworkl, info_, comm_);
       } else {
         // Device: allocate a device buffer for z, run seupd into it (final
         // GEMM lands on device), then copy down to host out.vectors. The
@@ -301,9 +375,9 @@ namespace arnoldi {
         typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type z_dev;
         if (rvec) z_dev.assign(static_cast<std::size_t>(n_) * nev_, Scalar{});
         arnoldi::detail::seupd<Scalar, Backend>(bref, rvec, "A", out.values.data(), rvec ? z_dev.data() : nullptr, n_, sigma,
-                                                bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(),
-                                                ldv_, iparam_.data(), ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_,
-                                                comm_);
+                                                bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_,
+                                                ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                ws_.workl.data(), ws_.lworkl, info_, comm_);
         if (rvec)
           arnoldi::detail::buffer_traits<Backend, scalar_type>::copy_to_host(out.vectors.data(), z_dev,
                                                                               static_cast<std::size_t>(n_) * nev_);
@@ -321,34 +395,38 @@ namespace arnoldi {
 
       auto bref = backend_.ref();
       arnoldi::detail::neupd<real_type, Backend>(bref, rvec, "A", out.values_re.data(), out.values_im.data(),
-                                                 rvec ? out.vectors.data() : nullptr, n_, sigmar, sigmai, workev_.data(),
-                                                 bmat_.c_str(), n_, which_.c_str(), nev_, tol_, resid_.data(), ncv_, v_.data(),
-                                                 ldv_, iparam_.data(), ipntr_.data(), workd_.data(), workl_.data(), lworkl_, info_);
+                                                 rvec ? out.vectors.data() : nullptr, n_, sigmar, sigmai, ws_.workev.data(),
+                                                 bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(), ncv_,
+                                                 ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                                 ws_.workl.data(), ws_.lworkl, info_);
       return out;
     }
 
-    std::string              bmat_;
-    std::string              which_;
-    int                      n_, nev_, ncv_, ldv_;
-    int                      lworkl_  = 0;
-    int                      info_    = 0;
-    int                      info_in_ = 0;  // initial value fed into *aupd (1 if user gave resid)
-    real_type                tol_     = real_type{};
-    Comm                     comm_;
-    Backend                  backend_;
+    // Complex non-Hermitian extraction (CpuBackend only — enforced by the
+    // Nonsym static_assert). All buffers are host-resident.
+    Result extract_cnonsym_(bool rvec, scalar_type sigma) {
+      Result out{};
+      out.values.assign(static_cast<std::size_t>(nev_), scalar_type{});
+      if (rvec) out.vectors.assign(static_cast<std::size_t>(n_) * nev_, scalar_type{});
 
-    // Length-n workspace lives on the backend (host std::vector under
-    // CpuBackend, device_vector under CudaBackend).
-    typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type resid_;
-    typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type v_;
-    typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type workd_;
-    // ncv-sized Scalar scratch for the Gram-Schmidt / B-orthogonalization
-    // projection coefficients (length up to kplusp).
-    typename arnoldi::detail::buffer_traits<Backend, scalar_type>::vector_type workc_;
-    // The IRA bookkeeping (Hessenberg, Ritz values/bounds, Givens scratch)
-    // is small (ncv²-sized) and stays host-resident under every backend.
-    std::vector<real_type>   workl_;
-    std::vector<real_type>   workev_;  // Nonsym only
+      arnoldi::detail::cneupd<scalar_type>(rvec, "A", out.values.data(), rvec ? out.vectors.data() : nullptr, n_, sigma,
+                                           ws_.workev.data(), bmat_.c_str(), n_, which_.c_str(), nev_, tol_, ws_.resid.data(),
+                                           ncv_, ws_.v.data(), ldv_, iparam_.data(), ipntr_.data(), ws_.workd.data(),
+                                           ws_.workl.data(), ws_.lworkl, ws_.rwork.data(), info_);
+      return out;
+    }
+
+    std::string                                  bmat_;
+    std::string                                  which_;
+    int                                          n_, nev_, ncv_, ldv_;
+    int                                          info_    = 0;
+    int                                          info_in_ = 0;  // fed into *aupd (1 if user gave resid)
+    real_type                                    tol_     = real_type{};
+    Comm                                         comm_;
+    Backend                                      backend_;
+
+    // All size/type-dependent buffers live in the per-kind workspace.
+    detail::Workspace<K, scalar_type, Backend>   ws_;
 
     std::array<int, 11>      iparam_{};
     std::array<int, 14>      ipntr_{};
@@ -360,6 +438,9 @@ namespace arnoldi {
   using NonsymArnoldi = Arnoldi<Kind::Nonsym, R, C, B>;
   template <class R, class C = SerialComm, class B = arnoldi::detail::CpuBackend>
   using HermArnoldi = Arnoldi<Kind::Herm, std::complex<R>, C, B>;
+  // Complex non-Hermitian (znaupd / cnaupd). CpuBackend only.
+  template <class R, class C = SerialComm, class B = arnoldi::detail::CpuBackend>
+  using ComplexNonsymArnoldi = Arnoldi<Kind::Nonsym, std::complex<R>, C, B>;
 
 }  // namespace arnoldi
 

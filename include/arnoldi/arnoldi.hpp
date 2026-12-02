@@ -19,6 +19,7 @@
 
 #include <arnoldi/comm.hpp>
 #include <arnoldi/detail.hpp>
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <cstddef>
@@ -177,13 +178,13 @@ namespace arnoldi {
     }
 
     struct SymResult {
-      std::vector<real_type>   values;   // size nev
-      std::vector<scalar_type> vectors;  // n × nev (column-major), empty if !rvec
+      std::vector<real_type>   values;   // size max(nev, nconv)
+      std::vector<scalar_type> vectors;  // n × max(nev, nconv) (column-major), empty if !rvec
     };
     struct NonsymResult {
       // Eigenvalues come as (re, im); conjugate pairs occupy two adjacent slots.
-      std::vector<real_type>   values_re;  // size nev+1
-      std::vector<real_type>   values_im;  // size nev+1
+      std::vector<real_type>   values_re;  // size max(nev, nconv)+1
+      std::vector<real_type>   values_im;  // size max(nev, nconv)+1
       // Eigenvectors: real Schur basis in ldv × (nev+1).  For a conjugate
       // pair (values_im[i] != 0), columns i and i+1 hold Re and Im parts.
       std::vector<scalar_type> vectors;
@@ -225,8 +226,11 @@ namespace arnoldi {
               std::enable_if_t<KK != Kind::Nonsym && !std::is_same_v<B, arnoldi::detail::CpuBackend>, int> = 0>
     DeviceResult eigenpairs_device(bool compute_vectors = true, real_type sigma = real_type{}) {
       DeviceResult out{};
-      out.values.assign(static_cast<std::size_t>(nev_), real_type{});
-      if (compute_vectors) out.vectors.assign(static_cast<std::size_t>(n_) * nev_, Scalar{});
+      // seupd writes nconv = iparam[4] values/vectors; deflation on a stalled
+      // solve can push nconv above the requested nev, so size to fit nconv.
+      const std::size_t m = std::max(static_cast<std::size_t>(nev_), static_cast<std::size_t>(iparam_[4]));
+      out.values.assign(m, real_type{});
+      if (compute_vectors) out.vectors.assign(static_cast<std::size_t>(n_) * m, Scalar{});
 
       auto bref = backend_.ref();
       arnoldi::detail::seupd<Scalar, Backend>(bref, compute_vectors, "A", out.values.data(),
@@ -283,8 +287,11 @@ namespace arnoldi {
 
     Result extract_(bool rvec, real_type sigma) {
       Result out{};
-      out.values.assign(static_cast<std::size_t>(nev_), real_type{});
-      if (rvec) out.vectors.assign(static_cast<std::size_t>(n_) * nev_, Scalar{});
+      // seupd writes nconv = iparam[4] values/vectors; deflation on a stalled
+      // solve can push nconv above the requested nev, so size to fit nconv.
+      const std::size_t m = std::max(static_cast<std::size_t>(nev_), static_cast<std::size_t>(iparam_[4]));
+      out.values.assign(m, real_type{});
+      if (rvec) out.vectors.assign(static_cast<std::size_t>(n_) * m, Scalar{});
 
       auto bref = backend_.ref();
       if constexpr (std::is_same_v<Backend, arnoldi::detail::CpuBackend>) {
@@ -313,11 +320,14 @@ namespace arnoldi {
 
     Result extract_(bool rvec, real_type sigmar, real_type sigmai) {
       Result out{};
-      // dnaupd returns up to nev+1 eigenvalue slots (for the possible extra
-      // conjugate pair partner); eigenvector matrix matches width.
-      out.values_re.assign(static_cast<std::size_t>(nev_ + 1), real_type{});
-      out.values_im.assign(static_cast<std::size_t>(nev_ + 1), real_type{});
-      if (rvec) out.vectors.assign(static_cast<std::size_t>(n_) * (nev_ + 1), Scalar{});
+      // dnaupd returns up to nconv+1 eigenvalue slots (for the possible extra
+      // conjugate pair partner); eigenvector matrix matches width. Deflation on
+      // a stalled solve can push nconv (= iparam[4]) above the requested nev,
+      // so size from max(nev, nconv) rather than nev alone.
+      const std::size_t m = std::max(static_cast<std::size_t>(nev_), static_cast<std::size_t>(iparam_[4])) + 1;
+      out.values_re.assign(m, real_type{});
+      out.values_im.assign(m, real_type{});
+      if (rvec) out.vectors.assign(static_cast<std::size_t>(n_) * m, Scalar{});
 
       auto bref = backend_.ref();
       arnoldi::detail::neupd<real_type, Backend>(bref, rvec, "A", out.values_re.data(), out.values_im.data(),

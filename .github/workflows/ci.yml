@@ -147,8 +147,9 @@ jobs:
       - name: Collect coverage
         run: |
           lcov --capture --directory build --output-file coverage.info \
-            --include '*/include/arnoldi/*'
-          lcov --list coverage.info
+            --include '*/include/arnoldi/*' \
+            --ignore-errors inconsistent
+          lcov --list coverage.info --ignore-errors inconsistent
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
